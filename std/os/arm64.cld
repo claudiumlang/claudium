@@ -1,0 +1,45 @@
+// ---- Linux on ARM64 ----
+// Added to the prelude when building for it. The library asks for everything the
+// way x86-64 does; here that becomes what this system understands.
+
+/// The numbers that differ only in name, as pairs of ours and theirs.
+const __CALLS: [i64; 88] = [
+    0, 63, 1, 64, 3, 57, 8, 62, 9, 222, 10, 226, 11, 215, 14, 135,
+    16, 29, 25, 216, 35, 101, 41, 198, 42, 203, 44, 206, 45, 207, 48, 210,
+    49, 200, 50, 201, 51, 204, 54, 208, 59, 221, 60, 93, 61, 260, 72, 25,
+    79, 17, 128, 137, 202, 98, 204, 123, 217, 61, 228, 113, 231, 94, 288, 242, 91, 52,
+    28, 233, 55, 209, 233, 21, 281, 22, 291, 20, 302, 261, 290, 19, 13, 134, 131, 132, 39, 172, 80, 49
+]
+fn __system(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    if n == 1 { return __svc(64, a, b, c) }
+    for i in 0..len(__CALLS) / 2 { if __CALLS[i * 2] == n { return __svc(__CALLS[i * 2 + 1], a, b, c, d, e, f) } }
+    // Newer calls take a folder to start from; -100 is the current one.
+    if n == 2 {
+        // Two of the flags have other numbers here.
+        let flags = b & 0xFFFCFFFF | (b & 0x10000) >> 2 | (b & 0x20000) >> 2
+        return __svc(56, -100, a, flags, c)
+    }
+    if n == 262 {
+        let r = __svc(79, a, b, c, d)
+        // Its kind and permissions are in another place.
+        if r == 0 { __store(c + 24, __load::<u32>(c + 16) as i64) }
+        return r
+    }
+    if n == 21 { return __svc(48, -100, a, b) }
+    if n == 83 { return __svc(34, -100, a, b) }
+    if n == 84 { return __svc(35, -100, a, 0x200) }
+    if n == 87 { return __svc(35, -100, a, 0) }
+    if n == 82 { return __svc(38, -100, a, -100, b) }
+    if n == 90 { return __svc(53, -100, a, b) }
+    if n == 7 {
+        if c < 0 { return __svc(73, a, b, 0, 0, 0) }
+        let time: [i64; 2] = [c / 1000, c % 1000 * 1000000]
+        return __svc(73, a, b, __addr(time), 0, 0)
+    }
+    if n == 33 { return if a == b { a } else { __svc(24, a, b, 0) } }
+    // A copy of this process, which reports its end with signal 17.
+    if n == 57 { return __svc(220, 17, 0, 0, 0, 0) }
+    if n == 293 { return __svc(59, a, b) }
+    if n == 318 { return __svc(278, a, b, c) }
+    -38
+}

@@ -1,0 +1,74 @@
+// Tables as text, as in RFC 4180.
+
+/// Rows of fields, separated by commas.
+fn parse_csv(text: str) -> Result<[[str]], str> {
+    parse_table(text, ',')
+}
+fn parse_table(text: str, between: u8) -> Result<[[str]], str> {
+    var rows: [[str]] = []
+    var row: [str] = []
+    var (at, line) = (0, 1)
+    let n = len(text)
+    while at < n {
+        var field = ""
+        if text[at] == '"' {
+            let start = line
+            at += 1
+            while true {
+                let from = at
+                while at < n && text[at] != '"' {
+                    if text[at] == '\n' { line += 1 }
+                    at += 1
+                }
+                push_str(mut field, text[from..at])
+                if at == n { return Err("line {start}: the quote does not end") }
+                at += 1
+                // Two quotes are one that belongs to the text.
+                if at == n || text[at] != '"' { break }
+                push_byte(mut field, '"')
+                at += 1
+            }
+            if at < n && text[at] != between && text[at] != '\n' && text[at] != '\r' { return Err("line {line}: there is text after the closing quote") }
+        } else {
+            let from = at
+            while at < n && text[at] != between && text[at] != '\n' && text[at] != '\r' { at += 1 }
+            push_str(mut field, text[from..at])
+        }
+        push(mut row, field)
+        if at < n && text[at] == between {
+            at += 1
+            // The last field of the text is empty.
+            if at == n { push(mut row, "") }
+            if at < n { continue }
+        }
+        if at < n && text[at] == '\r' { at += 1 }
+        if at < n && text[at] == '\n' { at += 1 }
+        line += 1
+        push(mut rows, replace(mut row, []))
+    }
+    Ok(rows)
+}
+/// One line for every row. Fields get quotes where they need them.
+fn to_csv(rows: [[str]]) -> str {
+    var s = ""
+    for row in rows {
+        for i, field in row {
+            if i > 0 { push_byte(mut s, ',') }
+            var plain = true
+            for k in 0..len(field) { if field[k] is ',' | '"' | '\n' | '\r' { plain = false } }
+            // An empty line would be no row at all.
+            if plain && (len(field) > 0 || len(row) > 1) {
+                push_str(mut s, field)
+                continue
+            }
+            push_byte(mut s, '"')
+            for k in 0..len(field) {
+                if field[k] == '"' { push_byte(mut s, '"') }
+                push_byte(mut s, field[k])
+            }
+            push_byte(mut s, '"')
+        }
+        push_byte(mut s, '\n')
+    }
+    s
+}

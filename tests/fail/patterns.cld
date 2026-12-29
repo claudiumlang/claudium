@@ -1,0 +1,118 @@
+//error 1:53 `o` cannot change while something is still reading it
+fn main() { var o = Some("a{1}"); if o is Some(x) { o = None; print(x) } }
+//error 1:56 `o` cannot change while something is still reading it
+fn main() { var o = Some("a{1}"); while o is Some(x) { o = None; print(x) } }
+//error 1:58 cannot change while something is still reading it
+fn main() { var o = Some("a{1}"); match o { Some(s) if { o = None; true } => print(s), _ => {} } }
+//error 1:53 cannot change while something is still reading it
+fn main() { var o = Some(1); match o { Some(_) if { o = None; true } => {}, _ => {} } }
+//error 2:65 only borrowed here
+fn eat(move s: str) -> bool { true }
+fn main() { let o = Some("a{1}"); match move o { Some(s) if eat(s) => {}, _ => {} } }
+//error 2:54 cannot change while something is still reading it
+fn cut(mut xs: [str]) -> i64 { clear(mut xs); 1 }
+fn main() { var xs = ["a{1}"]; match (xs[0], cut(mut xs)) { ("a1", 1) => {}, _ => {} } }
+//error 1:43 in use as `mut`
+fn main() { var x = "a{1}"; match mut (x, x) { (a, b) => { a += b } } }
+//error 1:76 `o` was moved
+fn main() { let o = Some("a{1}"); if move o is Some(x) { print(x) }; print(o) }
+//error 2:69 `t` was moved
+fn eat(move s: str) -> bool { false }
+fn main() { let t = "a{1}"; match 5 { 5 if eat(t) => {}, _ => print(t) } }
+//error 1:46 is moved in a loop
+fn main() { let o = Some("a{1}"); while move o is Some(x) { print(x) } }
+//error 1:57 unknown name `x`
+fn main() { let o = Some(1); if o is Some(x) { }; print(x) }
+//error 1:57 unknown name `x`
+fn main() { let o = Some(1); if !(o is Some(x)) { print(x) } }
+//error 1:63 unknown name `x`
+fn main() { let o = Some(1); if o is Some(x) { } else { print(x) } }
+//error 1:17 the value may not match this pattern
+fn main() { let Some(x) = Some(1) }
+//error 1:17 always matches, so the `else`
+fn main() { let (a, b) = (1, 2) else { return } }
+//error 1:51 must not run to its end
+fn main() { let Some(x) = Some(1) else { print(2) } }
+//error 1:13 does not handle: Some(None)
+fn main() { match Some(Some(1)) { Some(Some(_)) => {}, None => {} } }
+//error 2:13 does not handle: (Red, _)
+enum C { Red, Blue }
+fn main() { match (Red, 1) { (Red, 1) => {}, (Blue, _) => {} } }
+//error 1:13 does not handle: (false, true)
+fn main() { match (true, true) { (true, _) => {}, (_, false) => {} } }
+//error 1:30 does not handle: 255
+fn main() { let b = 3 as u8; match b { 0..=254 => {} } }
+//error 1:13 arms with an `if` do not count
+fn main() { match 1 { n if n > 0 => {}, n if n <= 0 => {} } }
+//error 1:66 the arms above cover it
+fn main() { match (true, 1) { (true, _) => {}, (false, _) => {}, (_, 3) => {} } }
+//error 1:36 already handled above
+fn main() { match 5 { 0..=9 => {}, 7 => {}, _ => {} } }
+//error 1:44 `Some` is already handled above
+fn main() { match Some(1) { Some(x) => {}, Some(3) => {}, None => {} } }
+//error 1:32 an earlier arm covers everything
+fn main() { match 5 { n => {}, 7 => {} } }
+//error 1:29 cannot name values
+fn main() { match Some(1) { Some(x) | None => {} } }
+//error 1:32 `a` is named twice
+fn main() { match (1, 2) { (a, a) => {} } }
+//error 1:23 there is nothing in this range
+fn main() { match 5 { 9..=1 => {}, _ => {} } }
+//error 1:25 a range matches integers
+fn main() { match "a" { 'a'..='b' => {}, _ => {} } }
+//error 1:29 Option has no variant `Sme`
+fn main() { match Some(1) { Sme => {}, _ => {} } }
+//error 1:23 `Limit` is a variant
+fn main() { match 1 { Limit => {}, _ => {} } }
+//error 1:44 300 does not fit in u8
+fn main() { let b = 3 as u8; match b { 0..=300 => {}, _ => {} } }
+//error 1:28 for several values that are not together
+fn main() { match (1, 2) { both => {} } }
+//error 1:49 comparisons cannot be chained
+fn main() { let a = Some(1); print(a is Some(_) is true) }
+//error 1:20 only a variable can be matched
+fn main() { if mut Some(1) is Some(x) { x += 1 } }
+//error 1:21 expected an expression, found `mut`
+fn main() { let x = mut 5 }
+//error 1:29 no loop around this is called `rows`
+fn main() { for i in 0..3 { break rows } }
+//error 1:32 already called `a`
+fn main() { a: for i in 0..3 { a: for k in 0..3 { } } }
+//error 2:43 no loop around this is called `a`
+fn run(f: fn()) { f() }
+fn main() { a: for i in 0..3 { run(fn() { break a }) } }
+//error 1:30 the step of a loop must be more than 0
+fn main() { for i in 0..3 by 0 { } }
+//error 1:29 `push` changes this value
+fn main() { var xs = [1]; xs.push(2) }
+//error 1:35 unknown function `size`
+fn main() { let xs = [1]; print(xs.size()) }
+//error 1:46 expected `(` after the type arguments
+fn main() { let xs = [1]; print(xs.sum::<i64>) }
+//error 1:22 the text starts on the line after
+fn main() { print("""a""") }
+//error 3:6 must be on a line of its own
+fn main() {
+    print("""
+    a""")
+}
+//error 3:1 indented less than the closing
+fn main() {
+    print("""
+  a
+    """)
+}
+//error 1:19 string is missing its closing
+fn main() { print("""
+a
+}
+//error 1:23 unknown number format
+fn main() { print("{1:q}") }
+//error 1:21 only f32 and f64 have places
+fn main() { print("{1:.2}") }
+//error 1:21 `x` and `b` are for integers
+fn main() { print("{1.5:x}") }
+//error 1:21 only numbers can be filled up with zeros
+fn main() { print("{"a":05}") }
+//error 1:23 at most 1000 characters
+fn main() { print("{1:99999}") }

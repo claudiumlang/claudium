@@ -1,0 +1,18 @@
+fn put(mut xs: [i64], names: [str], i: i64) {
+    if i >= len(xs) {
+        let which = if len(names) > 1 { copy(names[1]) } else { "none" }
+        var all = ""
+        for n in names { push_str(mut all, n); push_str(mut all, "/") }
+        panic("no place {i} for {which} of {all} in {xs}")
+    }
+    xs[i] += len(names)
+}
+fn main() {
+    var xs = [1, 2, 3]
+    for i in 0..5 { put(mut xs, ["a", "b{i}"], i); print(xs) }
+    //> [3, 2, 3]
+    //> [3, 4, 3]
+    //> [3, 4, 5]
+}
+//stderr panic at panic_aside.cld:6:9: no place 3 for b3 of a/b3/ in [3, 4, 5]
+//exit 101

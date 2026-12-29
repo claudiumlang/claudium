@@ -1,0 +1,173 @@
+// A jar for the cookies that servers hand out, as browsers keep one: RFC 6265.
+import "std/date"
+import "std/http"
+import "std/io"
+import "std/net"
+import "std/text"
+import "std/time"
+
+/// `wide` cookies go to all hosts below `host` too, `safe` ones only over https://.
+/// `until` is a moment as in `unix_time`; `new_cookies` alone never writes them anywhere.
+struct Cookie { name: str, value: str, host: str, path: str, wide: bool, safe: bool, until: Option<i64> }
+struct Cookies { all: [Cookie] }
+
+const __MOST_COOKIES: i64 = 1000
+const __MOST_FOR_HOST: i64 = 50
+const __LONGEST_COOKIE: i64 = 4096
+
+fn new_cookies() -> Cookies { Cookies { all: [] } }
+fn __lower_host(s: str) -> str {
+    var out = ""
+    for c in s { push_byte(mut out, __low(c)) }
+    out
+}
+/// Whether `host` is this one or, if `wide`, below it.
+fn __of_host(host: str, of: str, wide: bool) -> bool {
+    host == of || wide && __raw_address(host) is None && len(host) > len(of) && ends_with(host, of) && host[len(host) - len(of) - 1] == '.'
+}
+fn __of_path(path: str, of: str) -> bool {
+    starts_with(path, of) && (len(path) == len(of) || ends_with(of, "/") || path[len(of)] == '/')
+}
+/// Dates look like `Wed, 21 Oct 2026 07:28:00 GMT`, and like much else in old programs, so
+/// the parts are taken in any order. None if one is missing.
+fn __cookie_date(text: str) -> Option<i64> {
+    var (day, month, year, time) = (-1, -1, -1, -1)
+    let months = "janfebmaraprmayjunjulaugsepoctnovdec"
+    var at = 0
+    while at < len(text) {
+        let from = at
+        while at < len(text) && (text[at] == ':' || __is_name(copy(text[at..at + 1])) && text[at] != '-') { at += 1 }
+        let word = __lower_host(copy(text[from..at]))
+        at += 1
+        if len(word) == 0 { continue }
+        let parts = split(word, ":")
+        if len(parts) == 3 && time < 0 {
+            var (n, good) = (0, true)
+            for p in parts {
+                let k = if len(p) <= 2 { unwrap_or(parse_int(p), 99) } else { 99 }
+                good = good && k >= 0 && k < 60
+                n = n * 60 + k
+            }
+            if good && n < 86400 { time = n }
+        } else if parse_int(word) is Some(n) {
+            if len(word) <= 2 && day < 0 { day = n } else if year < 0 {
+                year = if len(word) == 2 { n + if n < 70 { 2000 } else { 1900 } } else { n }
+            }
+        } else if len(word) >= 3 && month < 0 {
+            if find(months, copy(word[..3])) is Some(i) && i % 3 == 0 { month = i / 3 + 1 }
+        }
+    }
+    if time < 0 || month < 0 || year < 1601 || year > 9999 || day < 1 || day > days_in_month(year, month) { return None }
+    Some(moment_of(Date { year: year, month: month, day: day, hour: 0, minute: 0, second: 0 }) + time)
+}
+/// Takes the cookies out of the headers of an answer from `url`. What is not allowed is left
+/// out, as browsers do. There is no list here of endings under which strangers have names,
+/// such as `co.uk`, so a cookie may be meant for all of those.
+fn keep_cookies(mut c: Cookies, url: str, headers: [(str, str)]) {
+    let Ok(u) = __take_apart(url) else { return }
+    let (host, now) = (__lower_host(u.host), unix_time() as i64)
+    for h in headers { if __same_word(h.0, "Set-Cookie") && len(h.1) <= __LONGEST_COOKIE && __cookie_in(h.1, u, host, now) is Some(new) { __put_cookie(mut c, copy(new), u.safe, now) } }
+}
+fn __cookie_in(text: str, u: __Url, host: str, now: i64) -> Option<Cookie> {
+    let parts = split(text, ";")
+    let is = __find_byte(parts[0], '=')
+    if is < 0 { return None }
+    var end = len(u.path)
+    while end > 1 && u.path[end - 1] != '/' { end -= 1 }
+    if end > 1 { end -= 1 }
+    var k = Cookie { name: trim(parts[0][..is]), value: trim(parts[0][is + 1..]), host: copy(host), path: copy(u.path[..end]), wide: false, safe: false, until: None }
+    if len(k.name) == 0 || !__is_value(k.name) || !__is_value(k.value) { return None }
+    var (age, own_path) = (false, false)
+    for p in parts[1..] {
+        let at = __find_byte(p, '=')
+        let word = trim(if at < 0 { copy(p) } else { copy(p[..at]) })
+        let value = if at < 0 { "" } else { trim(p[at + 1..]) }
+        if __same_word(word, "Secure") { k.safe = true }
+        if __same_word(word, "Path") && starts_with(value, "/") {
+            own_path = true
+            k.path = copy(value)
+        }
+        if __same_word(word, "Domain") && len(value) > 0 {
+            let of = __lower_host(if value[0] == '.' { copy(value[1..]) } else { copy(value) })
+            // Not for a whole country, nor for somebody else.
+            if !__of_host(host, of, __find_byte(of, '.') > 0) { return None }
+            k.wide = __raw_address(host) is None
+            k.host = of
+        }
+        if __same_word(word, "Max-Age") && parse_int(value) is Some(n) {
+            age = true
+            k.until = Some(if n <= 0 { 0 } else { now + min(n, 1 << 40) })
+        }
+        if __same_word(word, "Expires") && !age && __cookie_date(value) is Some(at) { k.until = Some(copy(at)) }
+    }
+    // The name itself can promise how it was set.
+    if k.safe && !u.safe { return None }
+    if __starts_low(k.name, "__secure-") && !k.safe { return None }
+    if __starts_low(k.name, "__host-") && (!k.safe || k.wide || !own_path || k.path != "/") { return None }
+    Some(k)
+}
+fn __starts_low(s: str, start: str) -> bool { len(s) >= len(start) && __same_word(s[..len(start)], start) }
+fn __put_cookie(mut c: Cookies, move k: Cookie, safe: bool, now: i64) {
+    // Whoever can change a page that is not encrypted must not replace what came from one
+    // that is.
+    if !safe {
+        for o in c.all { if o.safe && o.name == k.name && (__of_host(o.host, k.host, true) || __of_host(k.host, o.host, true)) { return } }
+    }
+    var keep: [Cookie] = []
+    var same = 0
+    for o in c.all {
+        let gone = o.until is Some(t) && t <= now
+        if gone || o.name == k.name && o.host == k.host && o.path == k.path && o.wide == k.wide { continue }
+        same += (o.host == k.host) as i64
+        push(mut keep, copy(o))
+    }
+    // The oldest ones go first.
+    if same >= __MOST_FOR_HOST {
+        for i in 0..len(keep) {
+            if keep[i].host == k.host {
+                _ = remove(mut keep, i)
+                break
+            }
+        }
+    }
+    if len(keep) >= __MOST_COOKIES { _ = remove(mut keep, 0) }
+    if !(k.until is Some(t) && t <= now) { push(mut keep, k) }
+    c.all = keep
+}
+/// What to send to `url` as the header `Cookie`. Empty if there is nothing.
+fn cookies_for(c: Cookies, url: str) -> str {
+    let Ok(u) = __take_apart(url) else { return "" }
+    let (host, now) = (__lower_host(u.host), unix_time() as i64)
+    var fit: [i64] = []
+    for i, k in c.all {
+        let late = k.until is Some(t) && t <= now
+        if !late && (u.safe || !k.safe) && __of_host(host, k.host, k.wide) && __of_path(u.path, k.path) { push(mut fit, i) }
+    }
+    // The longest paths first.
+    sort_by(mut fit, fn(a, b) { len(c.all[a].path) > len(c.all[b].path) || len(c.all[a].path) == len(c.all[b].path) && a < b })
+    var out = ""
+    for i in fit { push_str(mut out, "{if len(out) > 0 { "; " } else { "" }}{c.all[i].name}={c.all[i].value}") }
+    out
+}
+/// A request with the cookies of the jar, which keeps the ones that come back, also on the
+/// way through redirects. `ask` is `request_url` or `request_safe`.
+fn request_with(mut c: Cookies, method: str, url: str, headers: [(str, str)], body: str, seconds: f64, ask: fn(str, str, [(str, str)], str, f64) -> Result<Response, str>) -> Result<Response, str> {
+    var at = copy(url)
+    for _ in 0..10 {
+        var all = copy(headers)
+        // With a header of ours, `ask` does not follow redirects by itself.
+        push(mut all, ("Accept", "*/*"))
+        let line = cookies_for(c, at)
+        if len(line) > 0 { push(mut all, ("Cookie", line)) }
+        let r = ask(method, at, all, body, seconds)?
+        keep_cookies(mut c, at, r.headers)
+        let moved = r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308
+        // As in "std/http": nothing but asking is done again elsewhere.
+        if !moved || method != "GET" || len(headers) > 0 { return Ok(r) }
+        let Some(place) = header(r.headers, "Location") else { return Ok(r) }
+        let u = __take_apart(at)?
+        at = __next_url(u, place)
+        if u.safe && !__take_apart(at)?.safe { return Err("{at}: a redirect from an encrypted page to one that is not") }
+    }
+    Err("{url}: too many redirects")
+}

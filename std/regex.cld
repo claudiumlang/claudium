@@ -1,0 +1,1244 @@
+// Patterns in text. The time of a search grows with the length of the text times that of the
+// pattern, never faster. Looking back at an earlier group (`\1`) and looking around (`(?=`)
+// cannot be done that way and do not exist. That holds for all matches together as well, though
+// with a few patterns (`a[^b]*b|a`) the search for each of them reads on to the end of the text:
+// see `__Ahead`.
+//
+// Two machines do the work, and always agree:
+//
+// - The ways to match go through the text side by side, one character at a time, the
+//   preferred one first (Thompson 1968, Pike's way to remember the groups). Works for all.
+// - An automaton made from that beforehand: for each set of ways that can be open together a
+//   row that says where each character leads, and which places to remember then (Laurikari
+//   2000; looking at the next character first, as in Trafimovich 2017, saves most of the
+//   remembering). One pass finds a match with all its groups. If there are too many such
+//   sets, the rest are worked out while searching, and if they get out of hand, the first
+//   machine takes over.
+//
+// Where a match cannot begin is passed 32 bytes at a time, if the pattern allows it.
+import "std/map"
+import "std/set"
+import "std/text"
+import "std/unicode"
+
+/// `kind` says what it does: 0 one character `a`, 1 one of set `a`, 2 any character,
+/// 3 go on at `a` or else at `b`, 4 go on at `a`, 5 remember the place as number `a`,
+/// 6 only go on if `a` is so here, 7 found. Steps are counted from the instruction itself.
+struct __Step { kind: i64, a: i64, b: i64 }
+/// Pairs of first and last character, in order, and one bit for each ASCII character.
+struct __Chars { ranges: [i64], low: u64, high: u64 }
+struct Regex {
+    steps: [__Step], sets: [__Chars], groups: i64
+    // The bytes a match can begin with; empty if it can be empty, or begin with any.
+    first: [bool]
+    // Characters the pattern never tells apart are of one kind. `samples` has one of each kind,
+    // `starts` where a run of characters of the kind in `run_kinds` begins, `kinds` the kind of
+    // each byte, and `twos` that of each character with two bytes. After the kinds come two more columns: the end of the text, and bytes that
+    // need a look at the whole character. `width` is the number of columns, or 0 if there are
+    // too many kinds for an automaton.
+    samples: [i64], starts: [i64], run_kinds: [i64], kinds: [u8], twos: [u8], width: i64
+    // Whether `^`, `$` or `\b` are in there, and from which steps nothing can stop a match.
+    looks: bool, sure: [bool]
+    // Each match contains `part`, and before it only bytes for which `before` is true, which
+    // the first of `part` is not. `whole`: it is all there is.
+    part: str, before: [bool], whole: bool
+    // Otherwise, the first two bytes of each beginning, or ranges of the first one.
+    pairs: [u8], ranges: [u8]
+    auto: __Auto
+}
+/// `table` has a row for each state and a column for each kind of character. Zero and up is
+/// the start of the next row, -1 not known yet, -2 a byte that says too little, and all else
+/// -3 - a, where `acts` has at a: the next row or -1 for none; the sum of 1 if a match is
+/// certain now, 2 if the next is a state in which nothing has begun, 4 if there is a match up
+/// to here; and the places of that. `moves` says which register then gets this position;
+/// number 0 is never read.
+///
+/// A state is a number (what is before it as from `__side`, 4 while no match was found, 8
+/// if a match is certain), then for each open way its next step and its places: the register
+/// that has it, -1 for nothing, and in `acts` also -2 for this position.
+struct __Auto { table: [i32], moves: [u16], acts: [i32], states: Set<[i32]>, registers: i64, work: i64 }
+/// Where it is, in bytes, and the text of each group; number 0 is all of it. A group that
+/// was not needed is None.
+struct Match { start: i64, end: i64, groups: [Option<str>] }
+
+struct __Pattern { text: str, at: i64, depth: i64, sets: [__Chars], groups: i64, fold: bool, lines: bool, all: bool }
+
+const __MOST_STEPS: i64 = 20000
+const __LAST_CHAR: i64 = 0x10FFFF
+
+// ---- reading a pattern ----
+
+/// Letters, digits, `. [a-z] [^a-z] \d \w \s \D \W \S ^ $ \b \B ( ) (?: ) |` and
+/// `* + ? {2} {2,} {2,5}`, each of these also with a `?` behind for as few as possible.
+/// `(?ims)` in front: `i` for small and capital letters alike (A to Z), `m` for `^` and `$`
+/// at every line, `s` for a `.` that takes line breaks too.
+fn regex(pattern: str) -> Result<Regex, str> {
+    if !is_utf8(pattern) { return Err("the pattern is not UTF-8") }
+    var p = __Pattern { text: copy(pattern), at: 0, depth: 0, sets: [], groups: 1, fold: false, lines: false, all: false }
+    __flags(mut p)
+    let body = __either(mut p)?
+    if p.at < len(p.text) { return __wrong(p, "a `)` without a `(`") }
+    var steps = [__Step { kind: 5, a: 0, b: 0 }]
+    __append(mut steps, body)
+    push(mut steps, __Step { kind: 5, a: 1, b: 0 })
+    push(mut steps, __Step { kind: 7, a: 0, b: 0 })
+    let first = __first_bytes(steps, p.sets)
+    let auto = __Auto { table: [], moves: [], acts: [], states: new_set(), registers: 0, work: 0 }
+    var r = Regex {
+        steps: steps, sets: copy(p.sets), groups: p.groups, first: first, samples: [], starts: [], run_kinds: [], kinds: [], twos: [], width: 0,
+        looks: false, sure: [], part: "", before: [], whole: false, pairs: [], ranges: [], auto: auto
+    }
+    for s in r.steps { if s.kind == 6 { r.looks = true } }
+    __find_part(mut r)
+    if !r.whole {
+        if r.part == "" { __find_heads(mut r) }
+        __find_kinds(mut r)
+        if r.width > 0 { __make_auto(mut r) }
+    }
+    Ok(r)
+}
+fn __wrong<T>(p: __Pattern, what: str) -> Result<T, str> { Err("pattern, byte {p.at + 1}: {what}") }
+fn __next_is(p: __Pattern, c: u8) -> bool { p.at < len(p.text) && p.text[p.at] == c }
+fn __append(mut to: [__Step], from: [__Step]) { for s in from { push(mut to, copy(s)) } }
+fn __flags(mut p: __Pattern) {
+    if len(p.text) < 4 || p.text[0] != '(' || p.text[1] != '?' { return }
+    var i = 2
+    while i < len(p.text) && (p.text[i] == 'i' || p.text[i] == 'm' || p.text[i] == 's') { i += 1 }
+    if i == 2 || i == len(p.text) || p.text[i] != ')' { return }
+    for c in p.text[2..i] {
+        if c == 'i' { p.fold = true }
+        if c == 'm' { p.lines = true }
+        if c == 's' { p.all = true }
+    }
+    p.at = i + 1
+}
+fn __either(mut p: __Pattern) -> Result<[__Step], str> {
+    let one = __row(mut p)?
+    if !__next_is(p, '|') { return Ok(one) }
+    var total = len(one)
+    var all = [one]
+    while __next_is(p, '|') {
+        p.at += 1
+        push(mut all, __row(mut p)?)
+        total += len(all[len(all) - 1]) + 2
+        if total > __MOST_STEPS { return __wrong(p, "the pattern is too big") }
+    }
+    var out: [__Step] = []
+    for i in 0..len(all) - 1 {
+        push(mut out, __Step { kind: 3, a: 1, b: len(all[i]) + 2 })
+        __append(mut out, all[i])
+        push(mut out, __Step { kind: 4, a: total - len(out), b: 0 })
+    }
+    __append(mut out, all[len(all) - 1])
+    Ok(out)
+}
+fn __row(mut p: __Pattern) -> Result<[__Step], str> {
+    var out: [__Step] = []
+    while p.at < len(p.text) && p.text[p.at] != '|' && p.text[p.at] != ')' {
+        let one = __one(mut p)?
+        __repeated(mut p, one, mut out)?
+        if len(out) > __MOST_STEPS { return __wrong(p, "the pattern is too big") }
+    }
+    Ok(out)
+}
+/// 0 for all that is not ASCII.
+fn __ascii(c: i64) -> u8 { if c < 128 { c as u8 } else { 0 } }
+fn __one(mut p: __Pattern) -> Result<[__Step], str> {
+    let (whole, n) = __char_at(p.text, p.at)
+    let c = __ascii(whole)
+    if c == '*' || c == '+' || c == '?' { return __wrong(p, "nothing to repeat") }
+    p.at += n
+    if c == '(' { return __group(mut p) }
+    if c == '[' {
+        let set = __bracket(mut p)?
+        return Ok([__set(mut p, set)])
+    }
+    if c == '.' {
+        return Ok([if p.all { __Step { kind: 2, a: 0, b: 0 } } else { __set(mut p, __other([10, 10])) }])
+    }
+    if c == '^' { return Ok([__Step { kind: 6, a: if p.lines { 2 } else { 0 }, b: 0 }]) }
+    if c == '$' { return Ok([__Step { kind: 6, a: if p.lines { 3 } else { 1 }, b: 0 }]) }
+    if c == '\\' {
+        if __next_is(p, 'b') || __next_is(p, 'B') {
+            p.at += 1
+            return Ok([__Step { kind: 6, a: if p.text[p.at - 1] == 'b' { 4 } else { 5 }, b: 0 }])
+        }
+        let set = __escaped(mut p)?
+        return Ok([__set(mut p, set)])
+    }
+    Ok([__set(mut p, [whole, whole])])
+}
+fn __group(mut p: __Pattern) -> Result<[__Step], str> {
+    // Each level needs stack, of which a task has little.
+    if p.depth == 50 { return __wrong(p, "more than 50 groups inside each other") }
+    var number = -1
+    if __next_is(p, '?') {
+        if p.at + 1 >= len(p.text) || p.text[p.at + 1] != ':' { return __wrong(p, "of the groups with a `?` there is only `(?:`") }
+        p.at += 2
+    } else {
+        number = p.groups
+        p.groups += 1
+        if number > 100 { return __wrong(p, "more than 100 groups") }
+    }
+    p.depth += 1
+    let body = __either(mut p)?
+    p.depth -= 1
+    if !__next_is(p, ')') { return __wrong(p, "a `)` is missing") }
+    p.at += 1
+    if number < 0 { return Ok(body) }
+    var out = [__Step { kind: 5, a: number * 2, b: 0 }]
+    __append(mut out, body)
+    push(mut out, __Step { kind: 5, a: number * 2 + 1, b: 0 })
+    Ok(out)
+}
+/// Adds `one` as often as what follows it says.
+fn __repeated(mut p: __Pattern, one: [__Step], mut out: [__Step]) -> Result<bool, str> {
+    var (least, most) = (1, 1)
+    if __next_is(p, '*') { least = 0; most = -1 }
+    if __next_is(p, '+') { least = 1; most = -1 }
+    if __next_is(p, '?') { least = 0; most = 1 }
+    if __next_is(p, '{') {
+        p.at += 1
+        least = __count(mut p)?
+        most = least
+        if __next_is(p, ',') {
+            p.at += 1
+            most = if __next_is(p, '}') { -1 } else { __count(mut p)? }
+        }
+        if !__next_is(p, '}') || most >= 0 && most < least { return __wrong(p, "a repetition looks like \{2}, \{2,} or \{2,5}") }
+    } else if least == 1 && most == 1 {
+        __append(mut out, one)
+        return Ok(true)
+    }
+    p.at += 1
+    let few = __next_is(p, '?')
+    if few { p.at += 1 }
+    if __next_is(p, '*') || __next_is(p, '+') || __next_is(p, '?') || __next_is(p, '{') { return __wrong(p, "two repetitions in a row") }
+    let n = len(one)
+    if (max(least, most) + 1) * (n + 2) > __MOST_STEPS { return __wrong(p, "the pattern is too big") }
+    for _ in 0..least { __append(mut out, one) }
+    if most < 0 && __may_be_empty(one) {
+        // Built as `(x+)?`: once it is in, the end of `x` leads to another round or out. If
+        // the round began with that choice, an empty one could not come back to it, and the
+        // way that is preferred would be lost.
+        if least == 0 {
+            push(mut out, __choice(1, n + 2, few))
+            __append(mut out, one)
+        }
+        push(mut out, __choice(-n, 1, few))
+        return Ok(true)
+    }
+    if most < 0 {
+        push(mut out, __choice(1, n + 2, few))
+        __append(mut out, one)
+        push(mut out, __Step { kind: 4, a: -n - 1, b: 0 })
+        return Ok(true)
+    }
+    for k in 0..most - least {
+        push(mut out, __choice(1, (most - least - k) * (n + 1), few))
+        __append(mut out, one)
+    }
+    Ok(true)
+}
+/// Whether there is a way through that takes no character.
+fn __may_be_empty(steps: [__Step]) -> bool {
+    var seen = list(len(steps) + 1, false)
+    var left = [0]
+    while pop(mut left) is Some(at) {
+        if at >= len(steps) { return true }
+        if seen[at] { continue }
+        seen[at] = true
+        let s = steps[at]
+        if s.kind == 3 { push(mut left, at + s.b) }
+        if s.kind == 3 || s.kind == 4 { push(mut left, at + s.a) }
+        if s.kind == 5 || s.kind == 6 { push(mut left, at + 1) }
+    }
+    false
+}
+fn __choice(on: i64, past: i64, few: bool) -> __Step {
+    if few { __Step { kind: 3, a: past, b: on } } else { __Step { kind: 3, a: on, b: past } }
+}
+fn __count(mut p: __Pattern) -> Result<i64, str> {
+    let start = p.at
+    var n = 0
+    while p.at < len(p.text) && p.text[p.at] >= '0' && p.text[p.at] <= '9' {
+        n = n * 10 + p.text[p.at] as i64 - '0' as i64
+        if n > 1000 { return __wrong(p, "more than 1000 repetitions") }
+        p.at += 1
+    }
+    if p.at == start { return __wrong(p, "a number is missing; for the character itself put a `\\` before it") }
+    Ok(n)
+}
+
+// ---- sets of characters ----
+
+/// What follows a backslash, as pairs.
+fn __escaped(mut p: __Pattern) -> Result<[i64], str> {
+    if p.at == len(p.text) { return __wrong(p, "nothing after the `\\`") }
+    let (whole, n) = __char_at(p.text, p.at)
+    let c = __ascii(whole)
+    p.at += n
+    // 0 to 9; those and A to Z, `_`, a to z; the control characters that are space, and it.
+    let digits = [48, 57]
+    let words = [48, 57, 65, 90, 95, 95, 97, 122]
+    let spaces = [9, 13, 32, 32]
+    if c == 'd' { return Ok(digits) }
+    if c == 'w' { return Ok(words) }
+    if c == 's' { return Ok(spaces) }
+    if c == 'D' { return Ok(__other(digits)) }
+    if c == 'W' { return Ok(__other(words)) }
+    if c == 'S' { return Ok(__other(spaces)) }
+    if c == 'n' { return Ok([10, 10]) }
+    if c == 'r' { return Ok([13, 13]) }
+    if c == 't' { return Ok([9, 9]) }
+    // So that others can get a meaning later.
+    if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || whole >= 0x80 { return __wrong(p, "this letter or digit means nothing after a `\\`") }
+    Ok([whole, whole])
+}
+fn __bracket(mut p: __Pattern) -> Result<[i64], str> {
+    let turned = __next_is(p, '^')
+    if turned { p.at += 1 }
+    var all: [i64] = []
+    let start = p.at
+    while true {
+        if p.at == len(p.text) { return __wrong(p, "a `]` is missing") }
+        if __next_is(p, ']') && p.at > start { break }
+        let low = __member(mut p)?
+        // A `-` at the end is just that.
+        if __next_is(p, '-') && p.at + 1 < len(p.text) && p.text[p.at + 1] != ']' {
+            p.at += 1
+            let high = __member(mut p)?
+            if len(low) != 2 || len(high) != 2 || low[0] != low[1] || high[0] != high[1] || low[0] > high[0] { return __wrong(p, "a wrong range") }
+            push(mut all, low[0])
+            push(mut all, high[0])
+        } else {
+            extend(mut all, low)
+        }
+    }
+    p.at += 1
+    if p.fold { all = __both_cases(all) }
+    Ok(if turned { __other(all) } else { all })
+}
+fn __member(mut p: __Pattern) -> Result<[i64], str> {
+    if p.at == len(p.text) { return __wrong(p, "a `]` is missing") }
+    let (c, n) = __char_at(p.text, p.at)
+    p.at += n
+    if __ascii(c) == '\\' { __escaped(mut p) } else { Ok([c, c]) }
+}
+/// In order and without overlaps.
+fn __in_order(ranges: [i64]) -> [i64] {
+    // Both fit in one number.
+    var pairs: [i64] = []
+    for i in 0..len(ranges) / 2 { push(mut pairs, ranges[2 * i] << 32 | ranges[2 * i + 1]) }
+    sort(mut pairs)
+    var out: [i64] = []
+    for r in pairs {
+        let (low, high, n) = (r >> 32, r & 0xFFFFFFFF, len(out))
+        if n > 0 && low <= out[n - 1] + 1 { out[n - 1] = max(out[n - 1], high) } else {
+            push(mut out, low)
+            push(mut out, high)
+        }
+    }
+    out
+}
+/// All characters that are not in there.
+fn __other(ranges: [i64]) -> [i64] {
+    var out: [i64] = []
+    var next = 0
+    let all = __in_order(ranges)
+    for i in 0..len(all) / 2 {
+        if all[2 * i] > next {
+            push(mut out, next)
+            push(mut out, all[2 * i] - 1)
+        }
+        next = all[2 * i + 1] + 1
+    }
+    if next <= __LAST_CHAR {
+        push(mut out, next)
+        push(mut out, __LAST_CHAR)
+    }
+    out
+}
+fn __both_cases(ranges: [i64]) -> [i64] {
+    var out = copy(ranges)
+    for i in 0..len(ranges) / 2 {
+        for from in [65, 97] {
+            let (low, high) = (max(ranges[2 * i], from), min(ranges[2 * i + 1], from + 25))
+            if low <= high {
+                push(mut out, low ^ 32)
+                push(mut out, high ^ 32)
+            }
+        }
+    }
+    out
+}
+fn __set(mut p: __Pattern, ranges: [i64]) -> __Step {
+    let all = __in_order(if p.fold { __both_cases(ranges) } else { copy(ranges) })
+    if len(all) == 2 && all[0] == all[1] { return __Step { kind: 0, a: all[0], b: 0 } }
+    var bits: [u64; 2] = [0; 2]
+    for i in 0..len(all) / 2 {
+        for c in all[2 * i]..min(all[2 * i + 1] + 1, 128) { bits[c >> 6] |= 1 as u64 << (c & 63) }
+    }
+    push(mut p.sets, __Chars { ranges: all, low: bits[0], high: bits[1] })
+    __Step { kind: 1, a: len(p.sets) - 1, b: 0 }
+}
+fn __is_in(s: __Chars, c: i64) -> bool {
+    if c < 64 { return s.low >> c & 1 == 1 }
+    if c < 128 { return s.high >> (c - 64) & 1 == 1 }
+    for i in 0..len(s.ranges) / 2 { if c >= s.ranges[2 * i] && c <= s.ranges[2 * i + 1] { return true } }
+    false
+}
+/// The characters a match can go on with at step `from`, as steps. Empty if it can be over.
+fn __leaves(steps: [__Step], from: i64) -> [i64] {
+    var out: [i64] = []
+    var seen = list(len(steps), false)
+    var left = [from]
+    while pop(mut left) is Some(at) {
+        if seen[at] { continue }
+        seen[at] = true
+        let s = steps[at]
+        if s.kind == 7 { return [] }
+        if s.kind <= 2 { push(mut out, at) }
+        if s.kind == 3 { push(mut left, at + s.b) }
+        if s.kind == 3 || s.kind == 4 { push(mut left, at + s.a) }
+        if s.kind == 5 || s.kind == 6 { push(mut left, at + 1) }
+    }
+    out
+}
+/// Below zero is no character.
+fn __fits(sets: [__Chars], s: __Step, c: i64) -> bool {
+    if s.kind == 0 { return s.a == c }
+    c >= 0 && (s.kind == 2 || s.kind == 1 && __is_in(__at(sets, s.a), c))
+}
+/// Adds the bytes of all characters that fit.
+fn __add_bytes(mut to: [bool], sets: [__Chars], s: __Step) {
+    for c in 0..128 { if __fits(sets, s, c) { to[c] = true } }
+    if s.kind == 2 || s.kind == 1 && sets[s.a].ranges[len(sets[s.a].ranges) - 1] >= 128 || s.kind == 0 && s.a >= 128 {
+        for c in 128..256 { to[c] = true }
+    }
+}
+/// With which bytes a match can begin. Empty if it can be empty, or begin with any.
+fn __first_bytes(steps: [__Step], sets: [__Chars]) -> [bool] {
+    var first = list(256, false)
+    let leaves = __leaves(steps, 0)
+    for at in leaves {
+        if steps[at].kind == 2 { return [] }
+        __add_bytes(mut first, sets, steps[at])
+    }
+    if len(leaves) == 0 { [] } else { first }
+}
+/// Looks for a text that is in every match: characters that no way leads around.
+fn __find_part(mut r: Regex) {
+    let n = len(r.steps)
+    // How many ways lead around a step, as differences from one to the next.
+    var around = list(n + 1, 0)
+    for i, s in r.steps {
+        if s.kind != 3 && s.kind != 4 { continue }
+        for to in [i + s.a, if s.kind == 3 { i + s.b } else { i + s.a }] {
+            if abs(to - i) < 2 { continue }
+            around[min(i, to) + 1] += 1
+            around[max(i, to)] -= 1
+        }
+    }
+    var (bytes, run, good, count, chars) = (list(256, false), "", false, 0, 0)
+    for i, s in r.steps {
+        count += around[i]
+        if count == 0 && (s.kind == 5 || s.kind == 6) { continue }
+        // The character for wrong bytes has other bytes than those.
+        if count == 0 && s.kind == 0 && s.a != 0xFFFD {
+            let start = run == ""
+            push_char(mut run, s.a)
+            chars += 1
+            if start { good = !bytes[run[0]] }
+            continue
+        }
+        // Single small letters, digits and spaces are everywhere, so looking for them gains nothing.
+        let c = if run == "" { ' ' } else { run[0] }
+        let common = c <= ' ' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z'
+        if good && len(run) > len(r.part) && (len(run) > 1 || !common) {
+            r.part = copy(run)
+            r.before = copy(bytes)
+        }
+        for c in run { bytes[c] = true }
+        run = ""
+        good = false
+        if s.kind <= 2 { __add_bytes(mut bytes, r.sets, s) }
+    }
+    r.whole = chars == n - 3 && len(r.part) > 0
+}
+/// The characters of a step if there are only a few, all ASCII.
+fn __few(r: Regex, s: __Step) -> [u8] {
+    var out: [u8] = []
+    var all = list(256, false)
+    __add_bytes(mut all, r.sets, s)
+    for c in 0..256 { if all[c] { push(mut out, c as u8) } }
+    if len(out) > 4 || all[128] { [] } else { out }
+}
+fn __find_heads(mut r: Regex) {
+    // In everyday builds the automaton is faster than what this is for.
+    if !__optimized() || len(r.first) == 0 { return }
+    let leaves = __leaves(r.steps, 0)
+    if len(leaves) <= 8 {
+        var pairs: [u8] = []
+        var good = true
+        for at in leaves {
+            let next = __leaves(r.steps, at + 1)
+            good = good && len(next) > 0 && len(next) <= 8
+            if !good { break }
+            for b in next {
+                let (one, two) = (__few(r, r.steps[at]), __few(r, r.steps[b]))
+                good = good && len(one) > 0 && len(two) > 0
+                for x in one { for y in two { push(mut pairs, x); push(mut pairs, y) } }
+            }
+        }
+        if good && len(pairs) <= 16 { r.pairs = pairs }
+    }
+    if len(r.pairs) > 0 { return }
+    // Small letters, spaces and all that is not ASCII are too common to look for.
+    for c in 0..256 { if r.first[c] && (c == 32 || c >= 97 && c <= 122 || c >= 128) { return } }
+    for c in 0..128 {
+        if !r.first[c] { continue }
+        if c == 0 || !r.first[c - 1] { push(mut r.ranges, c as u8); push(mut r.ranges, 0) }
+        r.ranges[len(r.ranges) - 1] += (c > 0 && r.first[c - 1]) as u8
+    }
+    if len(r.ranges) > 6 { r.ranges = [] }
+}
+/// What is at a place, for `^`, `$` and `\b`: 1 a line break, 2 a letter, digit or `_`, 3 the
+/// end of the text, on either side, 0 all else.
+fn __side(s: str, at: i64) -> i64 {
+    if at < 0 || at >= len(s) { 3 } else { __side_of(__at(s, at) as i64) }
+}
+fn __side_of(c: i64) -> i64 {
+    if c == 10 { return 1 }
+    if c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 95 { 2 } else { 0 }
+}
+fn __find_kinds(mut r: Regex) {
+    // All places where one of the sets begins or ends. In between nothing changes.
+    var sets = copy(r.sets)
+    var ones: [i64] = []
+    for s in r.steps { if s.kind == 0 { push(mut ones, s.a) } }
+    if r.looks {
+        push(mut ones, 10)
+        push(mut sets, __Chars { ranges: [48, 57, 65, 90, 95, 95, 97, 122], low: 0x3FF << 48, high: 0x7FFFFFE87FFFFFE })
+    }
+    var edges = [0, 128]
+    for c in ones { push(mut edges, c); push(mut edges, c + 1) }
+    for s in sets { for i, c in s.ranges { push(mut edges, c + (i & 1)) } }
+    sort(mut edges)
+    for c in edges { if c <= __LAST_CHAR && (len(r.starts) == 0 || c > r.starts[len(r.starts) - 1]) { push(mut r.starts, c) } }
+    let n = len(r.starts)
+    if n * (len(sets) + 1) > 100000 { return }
+    // Each set takes those of a kind that are in it away from those that are not.
+    var (kinds, count) = (list(n, 0), 1)
+    for s in sets {
+        var (new, stay) = (list(count, -1), list(count, false))
+        for i in 0..n { if !__is_in(s, r.starts[i]) { stay[kinds[i]] = true } }
+        for i in 0..n {
+            let k = kinds[i]
+            if !stay[k] || !__is_in(s, r.starts[i]) { continue }
+            if new[k] < 0 { new[k] = count; count += 1 }
+            kinds[i] = new[k]
+        }
+    }
+    for c in ones { kinds[__run_of(r, c)] = n + __run_of(r, c) }
+    // Numbers without gaps.
+    var names = list(2 * n, -1)
+    for i in 0..n {
+        if names[kinds[i]] < 0 {
+            names[kinds[i]] = len(r.samples)
+            push(mut r.samples, r.starts[i])
+        }
+        push(mut r.run_kinds, names[kinds[i]])
+    }
+    if len(r.samples) > 250 { return }
+    r.width = len(r.samples) + 2
+    r.kinds = list(256, (r.width - 1) as u8)
+    for c in 0..128 { r.kinds[c] = r.run_kinds[__run_of(r, c)] as u8 }
+}
+/// In which run of characters of one kind this one is.
+fn __run_of(r: Regex, c: i64) -> i64 {
+    var (low, high) = (0, len(r.starts))
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if __at(r.starts, middle) <= c { low = middle } else { high = middle }
+    }
+    low
+}
+
+// ---- making the automaton ----
+
+const __ROOM: i64 = 16384
+const __MORE_ROOM: i64 = 262144
+
+fn __make_auto(mut r: Regex) {
+    let n = len(r.steps)
+    r.sure = list(n, false)
+    r.sure[n - 1] = true
+    var more = true
+    while more {
+        more = false
+        for i in 0..n {
+            let at = n - 1 - i
+            let s = r.steps[at]
+            let now = s.kind == 3 && (r.sure[at + s.a] || r.sure[at + s.b]) || s.kind == 4 && r.sure[at + s.a] || s.kind == 5 && r.sure[at + 1]
+            if now && !r.sure[at] { r.sure[at] = true; more = true }
+        }
+    }
+    // The states in which nothing has begun come first, one for each side.
+    var auto = replace(mut r.auto, __Auto { table: [], moves: [], acts: [], states: new_set(), registers: 0, work: 0 })
+    var w = __new_search()
+    for side in 0..if r.looks { 4 } else { 1 } { _ = __row_of(r, mut auto, [(side + 4 + 8 * r.sure[0] as i64) as i32]) }
+    var (row, whole) = (0, true)
+    while whole && row < len(auto.table) {
+        for k in 0..r.width - 1 { whole = whole && __go(r, mut auto, mut w, row, k, __ROOM) }
+        whole = whole && auto.work < 20000
+        row += r.width
+    }
+    r.auto = auto
+    // If all that is not ASCII is of one kind, and more of it after one changes nothing, its
+    // bytes can be taken for characters.
+    let k = r.run_kinds[len(r.run_kinds) - 1]
+    for i in __run_of(r, 128)..len(r.starts) { whole = whole && r.run_kinds[i] == k }
+    for from in 0..len(r.auto.table) / r.width {
+        if !whole { break }
+        let (to, _) = __target(r.auto, from * r.width + k)
+        if to < 0 { continue }
+        let (then, still) = __target(r.auto, to + k)
+        whole = then == to && still
+    }
+    if whole {
+        for c in 128..256 { r.kinds[c] = k as u8 }
+        return
+    }
+    var run = 0
+    for c in 0..2048 {
+        while run + 1 < len(r.starts) && r.starts[run + 1] <= c { run += 1 }
+        push(mut r.twos, r.run_kinds[run] as u8)
+    }
+}
+/// The row an entry leads to, and whether nothing has to be remembered.
+fn __target(a: __Auto, entry: i64) -> (i64, bool) {
+    let e = a.table[entry] as i64
+    if e >= 0 { return (e, a.moves[entry] == 0) }
+    (a.acts[-3 - e] as i64, a.acts[-2 - e] & 4 == 0 && a.moves[entry] == 0)
+}
+/// The row of a state, new if it has to be.
+fn __row_of(r: Regex, mut a: __Auto, state: [i32]) -> i64 {
+    let h = __hash_key(state, a.states.seed)
+    var at = __find(a.states.items, a.states.marks, a.states.slots, state, h >> a.states.shift)
+    if at < 0 {
+        at = __add_key(mut a.states.items, mut a.states.marks, mut a.states.slots, mut a.states.shift, copy(state), h, a.states.seed)
+        for i in 1..=r.width {
+            push(mut a.table, if i < r.width { -1 } else { -2 })
+            push(mut a.moves, 0)
+        }
+    }
+    at * r.width
+}
+/// All characters that the ways of a state can go on with, before something of this `side`.
+fn __open(r: Regex, mut w: __Search, state: [i32], side: i64) {
+    let places = r.groups * 2
+    let around = state[0] as i64 & 3 | side << 2
+    w.flags = state[0] as i64
+    w.round += 1
+    __set_len(w.next.at, 0)
+    __set_len(w.next.places, 0)
+    for t in 1..len(state) by places + 1 {
+        for i in 0..places { w.places[i] = state[t + 1 + i] as i64 }
+        __follow(r, mut w, state[t] as i64, around, -2)
+    }
+    if w.flags & 4 != 0 {
+        for i in 0..places { w.places[i] = -1 }
+        __follow(r, mut w, 0, around, -2)
+    }
+}
+/// Works out where characters of kind `k` lead from a row. False if there is no room for it.
+fn __go(r: Regex, mut a: __Auto, mut w: __Search, row: i64, k: i64, room: i64) -> bool {
+    let places = r.groups * 2
+    let end = k == len(r.samples)
+    let c = if end { -1 } else { r.samples[k] }
+    let side = if !r.looks { 0 } else if end { 3 } else { __side_of(c) }
+    // Mostly the same as for the kind before.
+    if w.row != row || w.side != side {
+        __prepare(mut w, r, places)
+        __open(r, mut w, a.states.items[row / r.width], side)
+        a.work += len(w.next.at) + len(r.steps) / 16
+        w.row = row
+        w.side = side
+    }
+    while len(w.used) <= a.registers + 1 { push(mut w.used, -1) }
+    var next = replace(mut w.state, [])
+    __set_len(next, 0)
+    push(mut next, 0)
+    var (hit, sure, fresh) = (-1, false, false)
+    w.round += 1
+    for j in 0..len(w.next.at) {
+        let at = __at(w.next.at, j)
+        let s = __at(r.steps, at)
+        if s.kind == 7 {
+            // All others are worse.
+            hit = j
+            break
+        }
+        if !__fits(r.sets, s, c) { continue }
+        var to = at + 1
+        while r.steps[to].kind == 4 { to += r.steps[to].a }
+        // One that gets where a better one is already cannot win.
+        if w.mark[to] == w.round { continue }
+        w.mark[to] = w.round
+        sure = sure || r.sure[to]
+        push(mut next, to as i32)
+        for i in 0..places {
+            let v = w.next.places[j * places + i]
+            if v >= 0 { w.used[v] = w.round }
+            fresh = fresh || v == -2
+            push(mut next, v as i32)
+        }
+        if len(next) > room { return false }
+    }
+    // This position goes into the first register that nobody needs any more, and all others
+    // stay where they are.
+    var register = 0
+    if fresh {
+        register = 1
+        while w.used[register] == w.round { register += 1 }
+        for mut v in next { if v == -2 { v = register as i32 } }
+        a.registers = max(a.registers, register)
+    }
+    let looking = w.flags & 4 != 0 && hit < 0 && !end
+    let nothing = len(next) == 1
+    sure = sure || looking && r.sure[0]
+    next[0] = (if end { 0 } else { side } | looking as i64 * 4 | sure as i64 * 8) as i32
+    a.work += len(next)
+    if len(a.table) + len(a.acts) + a.work / 4 > room || register > 0xFFFF { return false }
+    // Those in which nothing has begun are the first ones.
+    let to = if !nothing { __row_of(r, mut a, next) } else if looking { side * r.width } else { -1 }
+    // A match that the next step will find again, only longer, needs no remembering.
+    let (keep, certain) = (hit >= 0 && !sure, hit >= 0 || sure)
+    let empty = nothing && looking && __can_skip(r)
+    a.moves[row + k] = register as u16
+    w.state = next
+    if to >= 0 && !keep && !empty && (!certain || w.flags & 8 != 0) {
+        a.table[row + k] = to as i32
+        return true
+    }
+    a.table[row + k] = (-3 - len(a.acts)) as i32
+    push(mut a.acts, to as i32)
+    push(mut a.acts, (certain as i64 + 2 * empty as i64 + 4 * keep as i64) as i32)
+    if keep { for i in 0..places { push(mut a.acts, w.next.places[hit * places + i] as i32) } }
+    true
+}
+
+// ---- searching ----
+
+/// The ways that are still open, the preferred one first, and for each the places it
+/// remembers. `mark` says in which round an instruction was added last.
+struct __Ways { at: [i64], places: [i64] }
+/// The rest is for making the automaton: what `next` was worked out from, and spare room.
+struct __Search {
+    now: __Ways, next: __Ways, mark: [i64], round: i64, left: [i64], places: [i64],
+    row: i64, side: i64, flags: i64, used: [i64], state: [i32]
+}
+/// A copy of the automaton in which more can be worked out while searching, since byte `since`.
+struct __More { auto: __Auto, since: i64, w: __Search }
+/// All that a search needs to remember. `spots` has the places of the match, then the
+/// registers. `more` and `w` are empty or have one, for when they are needed. `tired`: with
+/// `more` that did not go well.
+/// `read` is how far the last search had to look.
+struct __Finder { spots: [i64], more: [__More], tired: bool, w: [__Search], read: i64 }
+
+fn __new_search() -> __Search {
+    __Search {
+        now: __Ways { at: [], places: [] }, next: __Ways { at: [], places: [] }, mark: [], round: 0, left: [], places: [],
+        row: -1, side: 0, flags: 0, used: [], state: []
+    }
+}
+fn __prepare(mut w: __Search, r: Regex, places: i64) {
+    if len(w.mark) == 0 { w.mark = list(len(r.steps), -1) }
+    if len(w.places) != places { w.places = list(places, -1) }
+}
+fn __is_word(s: str, at: i64) -> bool { __side(s, at) == 2 }
+/// `around`: what is before, and times 4 what comes next, as from `__side`.
+fn __is_so(what: i64, around: i64) -> bool {
+    let (before, next) = (around & 3, around >> 2)
+    if what == 0 { return before == 3 }
+    if what == 1 { return next == 3 }
+    if what == 2 { return before == 3 || before == 1 }
+    if what == 3 { return next == 3 || next == 1 }
+    ((before == 2) != (next == 2)) == (what == 4)
+}
+/// Adds the way that goes on at `from`, with `w.places`, and all it leads to without
+/// taking a character.
+fn __follow(r: Regex, mut w: __Search, from: i64, around: i64, pos: i64) {
+    push(mut w.left, from)
+    while pop(mut w.left) is Some(at) {
+        // Below zero: put back what a place was before.
+        if at < 0 {
+            w.places[-at - 1] = unwrap(pop(mut w.left))
+            continue
+        }
+        if w.mark[at] == w.round { continue }
+        w.mark[at] = w.round
+        let step = __at(r.steps, at)
+        if step.kind == 3 {
+            push(mut w.left, at + step.b)
+            push(mut w.left, at + step.a)
+        } else if step.kind == 4 {
+            push(mut w.left, at + step.a)
+        } else if step.kind == 5 {
+            if step.a < len(w.places) {
+                push(mut w.left, w.places[step.a])
+                push(mut w.left, -step.a - 1)
+                w.places[step.a] = pos
+            }
+            push(mut w.left, at + 1)
+        } else if step.kind == 6 {
+            if __is_so(step.a, around) { push(mut w.left, at + 1) }
+        } else {
+            push(mut w.next.at, at)
+            for v in w.places { push(mut w.next.places, v) }
+        }
+    }
+}
+fn __turn(mut w: __Search) {
+    let old = replace(mut w.now, __Ways { at: [], places: [] })
+    w.now = replace(mut w.next, old)
+}
+/// Looks for the first match from `from` on, and leaves its places in `places`: the first of
+/// the two machines. `read` is how far it looked.
+fn __walk(r: Regex, mut w: __Search, s: str, from: i64, mut places: [i64], mut read: i64) -> bool {
+    let n = len(places)
+    var (pos, found) = (from, false)
+    __prepare(mut w, r, n)
+    __set_len(w.now.at, 0)
+    __set_len(w.now.places, 0)
+    while true {
+        read = pos
+        if len(w.now.at) == 0 {
+            if found { return true }
+            if len(r.first) > 0 {
+                while pos < len(s) && !__at(r.first, __at(s, pos) as i64) { pos += 1 }
+                if pos == len(s) { return false }
+            }
+        }
+        // A match that begins here comes after all that began before.
+        if !found {
+            w.round += 1
+            // Those that are here already keep their place.
+            for at in w.now.at { w.mark[at] = w.round }
+            for i in 0..n { w.places[i] = -1 }
+            __turn(mut w)
+            __follow(r, mut w, 0, __side(s, pos - 1) | __side(s, pos) << 2, pos)
+            __turn(mut w)
+        }
+        let (c, size) = if pos < len(s) { __char_at(s, pos) } else { (-1, 1) }
+        let around = if r.looks { __side(s, pos + size - 1) | __side(s, pos + size) << 2 } else { 0 }
+        w.round += 1
+        __set_len(w.next.at, 0)
+        __set_len(w.next.places, 0)
+        for k in 0..len(w.now.at) {
+            let at = __at(w.now.at, k)
+            let step = __at(r.steps, at)
+            if step.kind == 7 {
+                found = true
+                if n == 0 { return true }
+                for i in 0..n { places[i] = w.now.places[k * n + i] }
+                // All others are worse.
+                break
+            }
+            if __fits(r.sets, step, c) {
+                for i in 0..n { w.places[i] = w.now.places[k * n + i] }
+                __follow(r, mut w, at + 1, around, pos + size)
+            }
+        }
+        __turn(mut w)
+        if pos >= len(s) { return found }
+        pos += size
+    }
+    found
+}
+fn __can_skip(r: Regex) -> bool { len(r.part) + len(r.pairs) + len(r.ranges) > 0 }
+/// Nothing has begun at `pos`: the first place from there on where something could, or the
+/// length. `part` is where r.part was found last.
+fn __skip(r: Regex, s: str, from: i64, mut part: i64) -> i64 {
+    var pos = from
+    if len(r.part) > 0 {
+        if pos <= part { return pos }
+        part = unwrap_or(find_from(s, r.part, pos), len(s))
+        if part == len(s) { return part }
+        var i = part
+        while i > pos && __at(r.before, __at(s, i - 1) as i64) { i -= 1 }
+        return i
+    }
+    // Often it is near.
+    let near = min(pos + 8, len(s))
+    while pos < near {
+        if __at(r.first, __at(s, pos) as i64) { return pos }
+        pos += 1
+    }
+    let p = __ptr(s)
+    if len(r.pairs) > 0 {
+        let q = __ptr(r.pairs)
+        while pos + 33 <= len(s) {
+            let (one, two) = (__load::<u8x32>(p + pos), __load::<u8x32>(p + pos + 1))
+            var hits = u8x32(0)
+            for i in 0..len(r.pairs) by 2 { hits |= (one == u8x32(__load::<u8>(q, i))) as u8x32 & (two == u8x32(__load::<u8>(q, i + 1))) as u8x32 }
+            if any_lane(hits != 0) { return pos + __first_lane(hits) }
+            pos += 32
+        }
+    } else if len(r.ranges) > 0 {
+        let q = __ptr(r.ranges)
+        while pos + 32 <= len(s) {
+            let one = __load::<u8x32>(p + pos)
+            var hits = u8x32(0)
+            for i in 0..len(r.ranges) by 2 { hits |= (one - u8x32(__load::<u8>(q, i)) <= u8x32(__load::<u8>(q, i + 1))) as u8x32 }
+            if any_lane(hits != 0) { return pos + __first_lane(hits) }
+            pos += 32
+        }
+    }
+    while pos < len(s) && !__at(r.first, __at(s, pos) as i64) { pos += 1 }
+    pos
+}
+/// The number of the first lane that is not 0, if there is one.
+fn __first_lane(hits: u8x32) -> i64 {
+    let mask = hits
+    var w = 0
+    while __load::<u64>(__addr(mask) + w) == 0 { w += 8 }
+    w + __low_zeros(__load::<u64>(__addr(mask) + w)) / 8
+}
+/// The other machine: 1 if there is a match, 0 if not, -1 if this is not for it.
+fn __run(r: Regex, mut f: __Finder, s: str, from: i64) -> i64 {
+    let (n, width, p, places) = (len(s), r.width, __ptr(s), r.groups * 2)
+    let (kinds, end) = (__ptr(r.kinds), r.width - 2)
+    var (table, moves, acts) = (__ptr(r.auto.table), __ptr(r.auto.moves), __ptr(r.auto.acts))
+    if len(f.more) > 0 {
+        table = __ptr(f.more[0].auto.table)
+        moves = __ptr(f.more[0].auto.moves)
+        acts = __ptr(f.more[0].auto.acts)
+    }
+    var registers = __ptr(f.spots) + places * 8
+    var (pos, part, hit) = (from, -1, 0)
+    if __can_skip(r) {
+        pos = __skip(r, s, pos, mut part)
+        if pos == n { return 0 }
+    }
+    var row = if r.looks { __side(s, pos - 1) * width } else { 0 }
+    while true {
+        while pos < n {
+            let at = row + __load::<u8>(kinds, __load::<u8>(p, pos) as i64) as i64
+            // Below zero, read without a sign, which some processors do faster.
+            let e = __load::<u32>(table, at) as i64
+            if e > 0x7FFFFFFF { break }
+            __store(registers, pos, __load::<u16>(moves, at) as i64)
+            row = e
+            pos += 1
+        }
+        let (k, size) = if pos < n { __kind_at(r, s, pos) } else { (end, 1) }
+        var e = __load::<i32>(table, row + k) as i64
+        if e == -1 {
+            if len(f.more) == 0 {
+                // For a short text the copy would take longer.
+                if n - pos < len(r.auto.table) { return -1 }
+                push(mut f.more, __More { auto: copy(r.auto), since: pos, w: __new_search() })
+            }
+            row = __extend(r, mut f.more[0], row, k, pos)
+            if row < 0 {
+                f.tired = true
+                return -1
+            }
+            while len(f.spots) <= places + f.more[0].auto.registers { push(mut f.spots, 0) }
+            table = __ptr(f.more[0].auto.table)
+            moves = __ptr(f.more[0].auto.moves)
+            acts = __ptr(f.more[0].auto.acts)
+            registers = __ptr(f.spots) + places * 8
+            e = __load::<i32>(table, row + k) as i64
+        }
+        var next = e
+        var what = 0
+        if e < 0 {
+            next = __load::<i32>(acts, -3 - e) as i64
+            what = __load::<i32>(acts, -2 - e) as i64
+            if what & 4 != 0 {
+                hit = 1
+                for i in 0..places {
+                    let v = __load::<i32>(acts, i - 1 - e) as i64
+                    __store(__ptr(f.spots), if v >= 0 { __load::<i64>(registers, v) } else if v == -2 { pos } else { -1 }, i)
+                }
+            }
+        }
+        if next < 0 || pos >= n {
+            f.read = pos
+            return hit
+        }
+        __store(registers, pos, __load::<u16>(moves, row + k) as i64)
+        row = next
+        pos += size
+        if what & 2 != 0 {
+            pos = __skip(r, s, pos, mut part)
+            if pos == n { return 0 }
+            if r.looks { row = __side(s, pos - 1) * width }
+        }
+    }
+    hit
+}
+/// The same without places, and only with what is known already.
+fn __scan(r: Regex, s: str) -> i64 {
+    if r.sure[0] { return 1 }
+    let (n, p, kinds, table, acts) = (len(s), __ptr(s), __ptr(r.kinds), __ptr(r.auto.table), __ptr(r.auto.acts))
+    var (pos, part) = (0, -1)
+    if __can_skip(r) {
+        pos = __skip(r, s, pos, mut part)
+        if pos == n { return 0 }
+    }
+    var row = if r.looks { __side(s, pos - 1) * r.width } else { 0 }
+    while true {
+        while pos < n {
+            let e = __load::<u32>(table, row + __load::<u8>(kinds, __load::<u8>(p, pos) as i64) as i64) as i64
+            if e > 0x7FFFFFFF { break }
+            row = e
+            pos += 1
+        }
+        let (k, size) = if pos < n { __kind_at(r, s, pos) } else { (r.width - 2, 1) }
+        let e = __load::<i32>(table, row + k) as i64
+        if e == -1 { return -1 }
+        row = e
+        pos += size
+        if e < 0 {
+            row = __load::<i32>(acts, -3 - e) as i64
+            let what = __load::<i32>(acts, -2 - e)
+            if what & 1 != 0 { return 1 }
+            if what & 2 != 0 {
+                pos = __skip(r, s, pos, mut part)
+                if pos == n { return 0 }
+                if r.looks { row = __side(s, pos - 1) * r.width }
+            }
+        }
+        if pos > n || row < 0 { return 0 }
+    }
+    0
+}
+/// The kind of the character at `pos`, and how many bytes it has here.
+fn __kind_at(r: Regex, s: str, pos: i64) -> (i64, i64) {
+    let k = __at(r.kinds, __at(s, pos) as i64) as i64
+    if k < r.width - 1 { return (k, 1) }
+    if pos + 1 < len(s) {
+        let (a, b) = (__at(s, pos) as i64, __at(s, pos + 1) as i64)
+        if a >= 0xC2 && a < 0xE0 && b >> 6 == 2 { return (__at(r.twos, (a & 31) << 6 | b & 63) as i64, 2) }
+    }
+    let (c, size) = __char_at(s, pos)
+    (__at(r.run_kinds, __run_of(r, c)), size)
+}
+/// Works out one more entry. Gives the row it is in, or -1 if that takes too much.
+fn __extend(r: Regex, mut m: __More, row: i64, k: i64, pos: i64) -> i64 {
+    if __go(r, mut m.auto, mut m.w, row, k, __MORE_ROOM) { return row }
+    // Starts again from what there was, unless that happens too often.
+    if pos - m.since < len(m.auto.states.items) * 10 { return -1 }
+    let (state, registers) = (copy(m.auto.states.items[row / r.width]), m.auto.registers)
+    m.auto = copy(r.auto)
+    // Those of the state stay in use.
+    m.auto.registers = registers
+    m.since = pos
+    m.w.row = -1
+    let row = __row_of(r, mut m.auto, state)
+    if __go(r, mut m.auto, mut m.w, row, k, __MORE_ROOM) { row } else { -1 }
+}
+/// Looks for the first match from `from` on, and leaves its places in `f.spots`.
+fn __search(r: Regex, mut f: __Finder, s: str, from: i64) -> bool {
+    if r.whole {
+        let at = unwrap_or(find_from(s, r.part, from), -1)
+        f.spots[0] = at
+        f.spots[1] = at + len(r.part)
+        return at >= 0
+    }
+    if r.width > 0 && !f.tired {
+        let got = __run(r, mut f, s, from)
+        if got >= 0 { return got == 1 }
+    }
+    var places = list(r.groups * 2, -1)
+    if len(f.w) == 0 { push(mut f.w, __new_search()) }
+    let found = __walk(r, mut f.w[0], s, from, mut places, mut f.read)
+    for i, v in places { f.spots[i] = v }
+    found
+}
+fn __new_finder(r: Regex) -> __Finder {
+    __Finder { spots: list(r.groups * 2 + r.auto.registers + 1, 0), more: [], tired: false, w: [], read: 0 }
+}
+fn __match_of(r: Regex, f: __Finder, s: str) -> Match {
+    var groups: [Option<str>] = []
+    reserve(mut groups, r.groups)
+    for i in 0..r.groups {
+        let (a, b) = (f.spots[2 * i], f.spots[2 * i + 1])
+        push(mut groups, if a < 0 || b < 0 { None } else { Some(copy(s[a..b])) })
+    }
+    Match { start: f.spots[0], end: f.spots[1], groups: groups }
+}
+/// Whether it is anywhere in the text. `^` and `$` in the pattern tie it to the ends.
+fn is_match(r: Regex, text: str) -> bool {
+    if r.whole { return has(text, r.part) }
+    if r.width > 0 {
+        let got = __scan(r, text)
+        if got >= 0 { return got == 1 }
+    }
+    __is_match_slowly(r, text)
+}
+/// On its own, so that `is_match` has little to prepare.
+fn __is_match_slowly(r: Regex, text: str) -> bool {
+    if r.width > 0 && len(text) >= len(r.auto.table) {
+        var f = __new_finder(r)
+        return __search(r, mut f, text, 0)
+    }
+    var places: [i64] = []
+    var w = __new_search()
+    var read = 0
+    __walk(r, mut w, text, 0, mut places, mut read)
+}
+/// The first match that begins at byte `from` or later.
+fn find_match(r: Regex, text: str, from: i64) -> Option<Match> {
+    if from < 0 || from > len(text) { panic("the text has {len(text)} bytes, so a search cannot begin at {from}") }
+    var f = __new_finder(r)
+    if __search(r, mut f, text, from) { Some(__match_of(r, f, text)) } else { None }
+}
+/// For all matches in a time that grows with the length of the text, whatever the pattern: for
+/// each place, one bit for each step from which a match can still be reached there. They are
+/// worked out from the end of the text back. After that, a search takes the first way with
+/// such a bit and never has to look further than its match goes. It is slower than the other
+/// machines, so those come first, until they have looked too far too often.
+///
+/// Not all places fit into memory. `rows` has those from `first` on, `size` of them and the
+/// `__NEAR` after that, which is how far a character can reach; `ends` has the latter for each
+/// such part of the text, so that it can be worked out again.
+struct __Ahead { rows: [u64], ends: [u64], width: i64, size: i64, first: i64, again: bool }
+const __NEAR: i64 = 4
+
+fn __look_ahead(r: Regex, s: str, from: i64) -> __Ahead {
+    // Both lists are about equally long then.
+    var size = 64
+    while size * size < len(s) * __NEAR { size *= 2 }
+    let (width, parts) = (len(r.steps) / 64 + 1, len(s) / size + 1)
+    // Ways that lead back without a character may need another round.
+    var again = false
+    for x in r.steps { if x.kind == 3 && min(x.a, x.b) < 0 || x.kind == 4 && x.a < 0 { again = true } }
+    var a = __Ahead {
+        rows: list((size + __NEAR) * width, 0 as u64), ends: list(parts * __NEAR * width, 0 as u64), width: width, size: size,
+        first: 0, again: again
+    }
+    for k in 0..parts - from / size {
+        let part = parts - 1 - k
+        __fill_part(r, s, mut a, part)
+        if part > 0 { for i in 0..__NEAR * width { a.ends[(part - 1) * __NEAR * width + i] = a.rows[i] } }
+    }
+    a
+}
+fn __fill_part(r: Regex, s: str, mut a: __Ahead, part: i64) {
+    let (w, n) = (a.width, len(r.steps))
+    a.first = part * a.size
+    for i in 0..len(a.rows) { a.rows[i] = 0 }
+    for i in 0..__NEAR * w { a.rows[a.size * w + i] = a.ends[part * __NEAR * w + i] }
+    for i in 0..min(a.size, len(s) + 1 - a.first) {
+        let row = min(a.size - 1, len(s) - a.first) - i
+        let pos = a.first + row
+        let (c, size) = if pos < len(s) { __char_at(s, pos) } else { (-1, 1) }
+        let around = if r.looks { __side(s, pos - 1) | __side(s, pos) << 2 } else { 0 }
+        var more = true
+        while more {
+            more = false
+            for k in 1..n + 1 {
+                let at = n - k
+                let step = __at(r.steps, at)
+                let can = if step.kind == 3 { __can(a, row, at + step.a) || __can(a, row, at + step.b) }
+                else if step.kind == 4 { __can(a, row, at + step.a) }
+                else if step.kind == 5 { __can(a, row, at + 1) }
+                else if step.kind == 6 { __is_so(step.a, around) && __can(a, row, at + 1) }
+                else { step.kind == 7 || __fits(r.sets, step, c) && __can(a, row + size, at + 1) }
+                if can && !__can(a, row, at) {
+                    a.rows[row * w + at / 64] |= 1 as u64 << (at % 64) as u64
+                    more = a.again
+                }
+            }
+        }
+    }
+}
+fn __can(a: __Ahead, row: i64, at: i64) -> bool { a.rows[row * a.width + at / 64] >> (at % 64) as u64 & 1 == 1 }
+/// Whether a match can be reached from step `at` at `pos`. Never goes back in the text.
+fn __leads_on(r: Regex, s: str, mut a: __Ahead, pos: i64, at: i64) -> bool {
+    if pos >= a.first + a.size { __fill_part(r, s, mut a, pos / a.size) }
+    __can(a, pos - a.first, at)
+}
+fn __search_ahead(r: Regex, mut a: __Ahead, mut w: __Search, s: str, from: i64, mut places: [i64]) -> bool {
+    var pos = from
+    while !__leads_on(r, s, mut a, pos, 0) {
+        if pos >= len(s) { return false }
+        let (_, size) = __char_at(s, pos)
+        pos += size
+    }
+    let n = r.groups * 2
+    __prepare(mut w, r, n)
+    for i in 0..n { w.places[i] = -1 }
+    var at = 0
+    while true {
+        w.round += 1
+        __set_len(w.next.at, 0)
+        __set_len(w.next.places, 0)
+        __follow(r, mut w, at, if r.looks { __side(s, pos - 1) | __side(s, pos) << 2 } else { 0 }, pos)
+        var k = 0
+        while !__leads_on(r, s, mut a, pos, w.next.at[k]) { k += 1 }
+        at = w.next.at[k]
+        for i in 0..n { w.places[i] = w.next.places[k * n + i] }
+        if __at(r.steps, at).kind == 7 { break }
+        let (_, size) = __char_at(s, pos)
+        pos += size
+        at += 1
+    }
+    for i in 0..n { places[i] = w.places[i] }
+    true
+}
+/// Calls `f` with each of the matches that do not overlap, from left to right.
+fn __each_match(r: Regex, text: str, f: fn(__Finder)) {
+    var finder = __new_finder(r)
+    var (from, last, wasted) = (0, -1, 0)
+    var ahead: [__Ahead] = []
+    while from <= len(text) {
+        let found = if len(ahead) == 0 { __search(r, mut finder, text, from) } else {
+            __search_ahead(r, mut ahead[0], mut finder.w[0], text, from, mut finder.spots)
+        }
+        if !found { break }
+        let (a, b) = (finder.spots[0], finder.spots[1])
+        if len(ahead) == 0 && !r.whole {
+            wasted += max(finder.read - b, 0)
+            // One place takes the automaton about a hundredth of the time.
+            if wasted > len(text) * 100 {
+                push(mut ahead, __look_ahead(r, text, b))
+                if len(finder.w) == 0 { push(mut finder.w, __new_search()) }
+            }
+        }
+        // Not an empty one right behind the one before.
+        if b > a || a != last { f(finder) }
+        last = b
+        from = b
+        if a == b {
+            let (_, n) = if b < len(text) { __char_at(text, b) } else { (0, 1) }
+            from += n
+        }
+    }
+}
+/// All matches that do not overlap, from left to right.
+fn all_matches(r: Regex, text: str) -> [Match] {
+    var all: [Match] = []
+    __each_match(r, text, fn(f) { push(mut all, __match_of(r, f, text)) })
+    all
+}
+/// The text with each match replaced by what `f` makes of it.
+fn replace_matches(r: Regex, text: str, f: fn(Match) -> str) -> str {
+    var (out, at) = ("", 0)
+    __each_match(r, text, fn(m) {
+        push_str(mut out, text[at..m.spots[0]])
+        push_str(mut out, f(__match_of(r, m, text)))
+        at = m.spots[1]
+    })
+    push_str(mut out, text[at..])
+    out
+}
+/// The text of group k, or nothing if it was not needed.
+fn group(m: Match, k: i64) -> str {
+    match m.groups[k] { Some(t) => copy(t), None => "" }
+}

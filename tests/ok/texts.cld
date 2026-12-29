@@ -1,0 +1,108 @@
+//> Some(0) Some(-9223372036854775808) None Some(9223372036854775807) None
+//> Some(12345678) None None None Some(12345678)
+//> Some(0.5) Some(5.0) Some(500000.0) Some(12.0) None None None None None None
+//> Some(inf) Some(-inf) Some(nan) Some(nan) None None None
+//> Some(123.45) Some(1.2345678901234568e24) Some(1.2345678901234567) Some(0.0) Some(-0.0)
+//> 0 1 ff 7fffffffffffffff 8000000000000000 80 101 0x00ff <  1f>
+//> ok
+// Comparing, joining, writing and reading take many bytes at once. They have to give what
+// going byte by byte gives.
+import "std/text"
+import "std/random"
+
+fn check(ok: bool, what: str) { if !ok { panic(what) } }
+fn order(a: str, b: str) -> i64 {
+    for i in 0..min(len(a), len(b)) { if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } } }
+    if len(a) == len(b) { 0 } else if len(a) < len(b) { -1 } else { 1 }
+}
+fn some_bytes(mut r: Rng, n: i64) -> str {
+    let kinds: [u8] = [0, 'a', 'b', 0x7F, 0x80, 0xFF]
+    var s = ""
+    for _ in 0..n { push_byte(mut s, kinds[below(mut r, len(kinds))]) }
+    s
+}
+fn compare(a: str, b: str) {
+    let o = order(a, b)
+    check((a == b) == (o == 0) && (a != b) == (o != 0), "equal")
+    check((a < b) == (o < 0) && (a > b) == (o > 0) && (a <= b) == (o <= 0), "less")
+    check(starts_with(a, b) == (len(a) >= len(b) && order(a[..min(len(a), len(b))], b) == 0), "starts")
+    check(ends_with(a, b) == (len(a) >= len(b) && order(a[max(len(a) - len(b), 0)..], b) == 0), "ends")
+}
+/// Digit by digit, as many as are needed.
+fn digits(v: u64, base: u64) -> str {
+    var all: [u8] = []
+    var v = v
+    while v > 0 || len(all) == 0 {
+        push(mut all, "0123456789abcdef"[(v % base) as i64])
+        v /= base
+    }
+    reverse(mut all)
+    var s = ""
+    for c in all { push_byte(mut s, c) }
+    s
+}
+fn number(s: str) -> Option<i64> {
+    var i = if len(s) > 0 && (s[0] == '-' || s[0] == '+') { 1 } else { 0 }
+    if i == len(s) { return None }
+    let most: u64 = if s[0] == '-' { 9223372036854775808 } else { 9223372036854775807 }
+    var v: u64 = 0
+    while i < len(s) {
+        if s[i] < '0' || s[i] > '9' { return None }
+        let d = (s[i] - '0') as u64
+        if v > (most - d) / 10 { return None }
+        v = v * 10 + d
+        i += 1
+    }
+    Some(if s[0] == '-' { 0 - v as i64 } else { v as i64 })
+}
+fn main() {
+    print("{parse_int("0")} {parse_int("-9223372036854775808")} {parse_int("9223372036854775808")} {parse_int("+9223372036854775807")} {parse_int("-9223372036854775809")}")
+    print("{parse_int("12345678")} {parse_int("1234567/")} {parse_int(":2345678")} {parse_int("-")} {parse_int("0000000000000000000000012345678")}")
+    print("{parse_float(".5")} {parse_float("5.")} {parse_float("5.e5")} {parse_float("+0012")} {parse_float(".")} {parse_float("1..2")} {parse_float("1.2.3")} {parse_float("")} {parse_float("-")} {parse_float(".e5")}")
+    print("{parse_float("+inf")} {parse_float("-inf")} {parse_float("nan")} {parse_float("-nan")} {parse_float("infx")} {parse_float("1inf")} {parse_float("1.5x")}")
+    print("{parse_float("000000000000000000000000123.45000")} {parse_float("1234567890123456789012345")} {parse_float("1.234567890123456789012345")} {parse_float("0.00000000000000000000000000")} {parse_float("-0")}")
+    let small: i8 = -128
+    print("{0:x} {1:x} {255:x} {9223372036854775807:x} {-9223372036854775807 - 1:x} {small:x} {5:b} 0x{255:04x} <{31:>4x}>")
+
+    var r = rng(5)
+    for turn in 0..20000 {
+        let a = some_bytes(mut r, below(mut r, if turn % 4 == 0 { 100 } else { 20 }))
+        compare(a, a[..below(mut r, len(a) + 1)])
+        compare(a, a[below(mut r, len(a) + 1)..])
+        // Another one that differs in a single byte.
+        var b = copy(a)
+        if len(b) > 0 { b[below(mut r, len(b))] = 'c' }
+        compare(a, b)
+        compare(b, a)
+
+        // Numbers of all lengths.
+        let v = next(mut r) >> below(mut r, 64) as u64
+        let w = v as i64
+        let want = if w < 0 { "-" + digits(0 - v, 10) } else { digits(v, 10) }
+        check("{v}" == digits(v, 10) && "{w}" == want && "ab{w}c" == "ab" + want + "c", "decimal")
+        check("{v:x}" == digits(v, 16) && "ab{v:x}c" == "ab" + digits(v, 16) + "c", "hexadecimal")
+        check("{v:b}" == digits(v, 2) && "ab{v:b}c" == "ab" + digits(v, 2) + "c", "binary")
+        check(parse_int(want) == Some(w), "read")
+        var bad = if below(mut r, 2) == 0 { digits(v, 10) } else { "-" + digits(v, 10) }
+        if below(mut r, 2) == 0 { bad[below(mut r, len(bad))] = below(mut r, 256) as u8 }
+        check(parse_int(bad) == number(bad), "read wrong")
+        // Both are exact, so dividing them rounds as reading must.
+        let (m, places) = ((v >> 11) as i64, below(mut r, 16))
+        var tens = 1
+        for _ in 0..places { tens *= 10 }
+        let point = "{m / tens}.{digits((m % tens + tens) as u64, 10)[1..]}"
+        check(parse_float(point) == Some(m as f64 / tens as f64), "read decimals")
+
+        var parts: [str] = []
+        var all = ""
+        let between = some_bytes(mut r, below(mut r, 4))
+        for i in 0..below(mut r, 5) {
+            if i > 0 { for c in between { push_byte(mut all, c) } }
+            let part = some_bytes(mut r, below(mut r, 40))
+            for c in part { push_byte(mut all, c) }
+            push(mut parts, part)
+        }
+        check(join(parts, between) == all, "join")
+    }
+    print("ok")
+}

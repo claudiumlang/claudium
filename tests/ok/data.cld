@@ -1,0 +1,114 @@
+//skip wasm
+import "std/json"
+import "std/csv"
+import "std/date"
+import "std/unicode"
+import "std/crypto"
+import "std/text"
+
+fn json() {
+    let j = unwrap(parse_json(" \{\"a\" : [1, -2.5, 1e3, true, null, \{\}, []], \"b\\n\": \"x\\u00e9\\ud83d\\ude00\\/\", \"a\": 7\} "))
+    print(to_json(j))
+    //> {"a":[1,-2.5,1000.0,true,null,{},[]],"b\n":"xé😀/","a":7}
+    print("{field(j, "a")} {field(j, "none")} {field(j, "b\n") is Text(_)} {item(List([Int(4)]), 0)} {item(Null, 0)}")
+    //> Int(7) Null true Int(4) Null
+    print(to_json_lines(Object([("list", List([Int(1), Text("\"\\\x01")])), ("empty", List([])), ("no", Num(0.0 / 0.0))])))
+    //> {
+    //>   "list": [
+    //>     1,
+    //>     "\"\\\u0001"
+    //>   ],
+    //>   "empty": [],
+    //>   "no": null
+    //> }
+    print("{parse_json("9223372036854775807")} {parse_json("9223372036854775808")} {parse_json("-0")} {parse_json("\"\\ud800x\"")}")
+    //> Ok(Int(9223372036854775807)) Ok(Num(9.223372036854776e18)) Ok(Num(-0.0)) Ok(Text("�x"))
+    for bad in ["", "01", "1.", "-", "+1", ".5", "1e", "1e999", "[1,]", "[1 2]", "\{\"a\"\}", "\{a:1\}", "\{\"a\":1,\}", "\"a", "\"\n\"", "\"\\x\"", "\"\\u12g4\"", "tru", "nullx", "1 2", "'a'", "[", "\{", "\"\xFF\"", "nan", "\"\\"] {
+        if !(parse_json(bad) is Err(_)) { panic("accepted {bad}") }
+    }
+    print("{parse_json("[1,\n  x]")} {parse_json("\{\"a\": 1;")}")
+    //> Err("line 2, column 3: expected a value") Err("line 1, column 8: expected `,` or `\}`")
+    print("{parse_json(repeat("[", 100000))} {parse_json("{repeat("[", 128)}{repeat("]", 128)}") is Ok(_)}")
+    //> Err("line 1, column 130: more than 128 levels") true
+}
+fn csv() {
+    let rows = unwrap(parse_csv("a,b\r\n\"x,\"\"y\"\"\nz\",\n\n,last,"))
+    print(rows)
+    //> [["a", "b"], ["x,\"y\"\nz", ""], [""], ["", "last", ""]]
+    assert(unwrap(parse_csv(to_csv(rows))) == rows)
+    write(to_csv(rows))
+    //> a,b
+    //> "x,""y""
+    //> z",
+    //> ""
+    //> ,last,
+    print("{parse_csv("")} {parse_csv("a\n")} {parse_table("1;2,3", ';')} {parse_csv("a\n\"b\n")} {parse_csv("\"a\"b")}")
+    //> Ok([]) Ok([["a"]]) Ok([["1", "2,3"]]) Err("line 2: the quote does not end") Err("line 1: there is text after the closing quote")
+}
+fn dates() {
+    print("{moment_text(0)} {moment_text(-1)} {moment_text(951782400)} {date_of(1798278600)}")
+    //> 1970-01-01T00:00:00Z 1969-12-31T23:59:59Z 2000-02-29T00:00:00Z Date { year: 2026, month: 12, day: 26, hour: 9, minute: 50, second: 0 }
+    print("{weekday(date_of(1798278600))} {weekday(date_of(0))} {weekday(date_of(-345601))} {days_in_month(2024, 2)} {days_in_month(1900, 2)} {days_in_month(2026, 12)}")
+    //> 6 4 6 29 28 31
+    for day in -800000..800000 by 7 { assert(moment_of(date_of(day * 86400 + 5)) == day * 86400 + 5) }
+    for s in ["2026-12-26", "2026-12-26T09:50:00Z", "2026-12-26 10:50+01:00", "2026-12-26T04:20:00.123-05:30", "2024-02-29", "1969-12-31 23:59:59"] {
+        write("{unwrap(parse_moment(s))} ")
+    }
+    print("|")
+    //> 1798243200 1798278600 1798278600 1798278600 1709164800 -1 |
+    for bad in ["", "2026", "2026-1-1", "2026-02-29", "2026-13-01", "2026-00-10", "2026-01-00", "2026-01-01T", "2026-01-01T24:00", "2026-01-01T1:00", "2026-01-01T10:60", "2026-01-01T10:00:61", "2026-01-01T10:00:00.", "2026-01-01T10:00+1", "2026-01-01T10:00+24:00", "2026-01-01x10:00", "2026-01-01T10:00:00ZZ", "2026-01-01Z", "-026-01-01"] {
+        if !(parse_moment(bad) == None) { panic("accepted {bad}") }
+    }
+    // Rules need no zone files.
+    let warsaw = "CET-1CEST,M3.5.0,M10.5.0/3"
+    print("{zone_offset(warsaw, 1774745999)} {zone_offset(warsaw, 1774746000)} {zone_offset(warsaw, 1792889999)} {zone_offset(warsaw, 1792890000)}")
+    //> Some(3600) Some(7200) Some(7200) Some(3600)
+    // South of the equator, summer goes over the end of the year.
+    print("{zone_offset("AEST-10AEDT,M10.1.0,M4.1.0/3", 1798278600)} {zone_offset("AEST-10AEDT,M10.1.0,M4.1.0/3", 1782000000)} {zone_offset("<-0330>3:30", 0)} {zone_offset("No/Such", 0)} {zone_offset("A", 0)} {zone_offset("CET-1CEST,M13.5.0,M10.5.0", 0)}")
+    //> Some(39600) Some(36000) Some(-12600) None None None
+    let d = date_of(1798278600)
+    print("{date_text(d)} {time_text(d)} {local_date(5) == date_of(5 + local_offset(5))}")
+    //> 2026-12-26 09:50:00 true
+}
+fn unicode() {
+    let s = "Zażółć ß é😀"
+    print("{len(s)} {char_count(s)} {upper_text(s)} {lower_text("ŁÓDŹ ΑΒΓ Я")} {chars("aé😀")} {text_of([72, 233, 0x1F600, -5, 0xD800])}")
+    //> 20 11 ZAŻÓŁĆ SS É😀 łódź αβγ я [97, 233, 128512] Hé😀��
+    // Broken in each way there is: cut short, too long, a half, too large, stray.
+    for bad in ["\xC3", "a\xC3(", "\xC0\x80", "\xE0\x80\x80", "\xED\xA0\x80", "\xF4\x90\x80\x80", "\x80", "\xFF", "\xF0\x9F\x98"] {
+        assert(!is_utf8(bad) && contains(chars(bad), 0xFFFD))
+    }
+    print("{is_utf8(s)} {is_letter('a' as i64)} {is_letter('1' as i64)} {is_letter(0x142)} {is_letter(0x4E2D)} {is_letter(0x1F600)} {is_letter(-1)} {is_letter(0x7FFFFFFFFF)}")
+    //> true true false true true false false false
+}
+fn crypto() {
+    print(hex(sha256("")))
+    //> e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    print(hex(sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")))
+    //> 248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1
+    print(hex(sha256(repeat("a", 1000000))))
+    //> cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0
+    let text = repeat("0123456789", 30)
+    for cut in 0..=300 {
+        var h = new_sha256()
+        hash_more(mut h, text[..cut / 2])
+        hash_more(mut h, text[cut / 2..cut])
+        hash_more(mut h, text[cut..])
+        assert(hash_end(h) == sha256(text))
+    }
+    print("{from_hex("00fFa0") == Some("\0\xFF\xA0")} {from_hex("abc")} {from_hex("zz")} {hex("\x01\xAB")} {same_secret("abc", "abc")} {same_secret("abc", "abd")} {same_secret("a", "")}")
+    //> true None None 01ab true false false
+    assert(len(secret_bytes(1000)) == 1000 && secret_bytes(16) != secret_bytes(16) && secret_bytes(0) == "")
+    var seen = [0; 6]
+    for _ in 0..600 { seen[secret_below(6)] += 1 }
+    for n in seen { assert(n > 40) }
+    print("{secret_below(1)} {secret_below(0x7FFFFFFFFFFFFFFF) >= 0}")
+    //> 0 true
+}
+fn main() {
+    json()
+    csv()
+    dates()
+    unicode()
+    crypto()
+}

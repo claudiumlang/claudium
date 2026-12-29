@@ -1,0 +1,36 @@
+// Values taken over by patterns are freed on every way out.
+fn part(n: i64) -> Option<(str, [str])> { if n > 0 { Some(("s{n}", ["x{n}", "y"])) } else { None } }
+fn ok(n: i64) -> Result<bool, str> { if n < 9 { Ok(n != 3) } else { Err("too big {n}") } }
+fn way(n: i64) -> Result<str, str> {
+    if part(n) is Some((s, _)) && ok(n)? && n > 1 { return Ok(s) }
+    let Some((_, list)) = part(n - 1) else { return Err("nothing {n}") }
+    for k in 0..3 {
+        let Some((a, _)) = part(k) else { continue }
+        if part(n) is Some((b, xs)) && xs[0] is "x1" { if len(a) > 0 { break }; print(b) }
+    }
+    let seen = part(n) is Some((s, xs)) && len(s) == len(xs)
+    Ok("{list} {seen}")
+}
+fn run(f: fn() -> i64) -> i64 { f() }
+fn main() {
+    for n in [0, 1, 2, 3, 12] { print(way(n)) }
+    //> Err("nothing 0")
+    //> Err("nothing 1")
+    //> Ok("s2")
+    //> Ok("[\"x2\", \"y\"] true")
+    //> Err("too big 12")
+    let o = Some("text{1}")
+    if o is Some(s) { print(run(fn() { len(s) })) }
+    //> 5
+    let f = if o is Some(s) { let mine = copy(s); fn() { print("kept {mine}") } } else { fn() {} }
+    f()
+    //> kept text1
+    var all = [Some("a{1}"), None, Some("b{2}")]
+    for mut x in all { if mut x is Some(s) { s += "+" } else { x = Some("new{3}") } }
+    print(all)
+    //> [Some("a1+"), Some("new3"), Some("b2+")]
+    while move pop(mut all) is Some(Some(s)) && s != "new3" { print(s) }
+    //> b2+
+    print(len(all))
+    //> 1
+}

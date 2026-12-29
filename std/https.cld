@@ -1,0 +1,37 @@
+// What "std/http" does, for addresses that start with https:// too. Needs OpenSSL 3, see
+// "std/tls". A server calls `encrypt` before `serve_connection`.
+import "std/http"
+import "std/http2"
+import "std/io"
+import "std/net"
+import "std/tls"
+
+/// Gets a page, following redirects, but never from an encrypted page to one that is not.
+fn fetch_safe(url: str, seconds: f64) -> Result<Response, str> {
+    request_safe("GET", url, [], "", seconds)
+}
+/// Any request. Redirects are only followed for a GET without headers of your own.
+fn request_safe(method: str, url: str, headers: [(str, str)], body: str, seconds: f64) -> Result<Response, str> {
+    __request_url(method, url, headers, body, seconds, __MOST_ANSWER, __encrypted, true)
+}
+/// Like `fetch_at_most`, following redirects as `fetch_safe` does.
+fn fetch_at_most_safe(url: str, seconds: f64, most: i64) -> Result<Response, str> {
+    __request_url("GET", url, [], "", seconds, most, __encrypted, true)
+}
+/// Like `fetch_pieces`, following redirects as `fetch_safe` does.
+fn fetch_pieces_safe(url: str, seconds: f64) -> Result<Exchange, str> {
+    __ask_pieces(url, seconds, __encrypted, true)
+}
+/// Like `start_request`.
+fn start_request_safe(method: str, url: str, headers: [(str, str)], size: Option<i64>, seconds: f64) -> Result<Exchange, str> {
+    __begin(method, url, headers, size, "", seconds, __encrypted, true)
+}
+fn __encrypted(host: str, port: i64, seconds: f64) -> Result<Stream, str> { connect_tls(host, port, seconds) }
+/// A connection for many requests at the same time; see `send_requests` in "std/http2". An
+/// Err if the server does not know HTTP/2.
+fn connect_http2(host: str, port: i64, seconds: f64) -> Result<Http2, str> {
+    let (s, chosen) = __connect_for(host, port, seconds, "\x02h2")?
+    if chosen != "h2" { return Err("{host} does not know HTTP/2") }
+    let name = if __find_byte(host, ':') >= 0 { "[{host}]" } else { copy(host) }
+    Ok(http2_over(s, if port == 443 { name } else { "{name}:{port}" }))
+}

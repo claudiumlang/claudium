@@ -1,0 +1,55 @@
+//skip linux-arm64 wasm windows macos-arm64 macos-x64
+// Structs that point at other values, handed to C.
+extern "c" {
+    fn writev(file: i32, parts: [Part], count: i32) -> i64
+    fn memcpy(to: ptr, from: ptr, n: u64) -> ptr
+    fn snprintf(out: ptr, size: u64, format: str, ...) -> i32
+    fn getpid() -> i32
+}
+struct Part { base: ptr, size: u64 }
+struct Pair { a: i64, b: [i32; 3] }
+
+fn fill(mut p: Pair, from: Pair) {
+    _ = memcpy(address(p), address(from), 24)
+}
+fn text_part(s: str) -> Part { Part { base: address(s), size: len(s) as u64 } }
+
+fn main() {
+    let words = "from a list\n"
+    let parts = [text_part("two "), text_part("parts\n"), text_part(words)]
+    flush()
+    _ = writev(1, parts, 3)
+    //> two parts
+    //> from a list
+    var p = Pair { a: 0, b: [0; 3] }
+    fill(mut p, Pair { a: 7, b: [1, 2, 3] })
+    print(p)
+    //> Pair { a: 7, b: [1, 2, 3] }
+    // C changes what Claudium reads next, also through a pointer in memory.
+    var list = [1, 2, 3]
+    let more = [40, 50]
+    let to = [address(list)]
+    _ = memcpy(to[0], address(more), 16)
+    print("{list} {sum(list)}")
+    //> [40, 50, 3] 93
+    _ = memcpy(address(p.b), address(more), 8)
+    print(p.b)
+    //> [40, 0, 3]
+    print("{address(p) == address(p)} {address(p) == null}")
+    //> true false
+    unsafe {
+        let p = allocate(64)
+        let k = snprintf(p, 64, "%s has %d of %.2f, %c%5ld|", "box", 3, 1.5, 'x', -7)
+        print("{k} {str_of(p, k as i64)}")
+        //> 26 box has 3 of 1.50, x   -7|
+        free(p, 64)
+        // Which process this is, as the system knows it.
+        print(getpid() > 1)
+        //> true
+    }
+}
+fn str_of(p: ptr, n: i64) -> str {
+    var s = ""
+    unsafe { for i in 0..n { push_byte(mut s, peek::<u8>(p + i)) } }
+    s
+}

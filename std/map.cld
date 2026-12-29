@@ -1,0 +1,319 @@
+// A hash map. Keys and values sit in two plain lists in the order they were
+// added, so `for i, k in m.keys` with `m.vals[i]` visits everything.
+// Deleting moves the last entry into the gap.
+//
+// The hash starts from a secret number, so strangers cannot choose keys that collide.
+
+struct Map<K, V> {
+    keys: [K]
+    vals: [V]
+    // Groups of 16 bytes, each with 15 places: a mark for each, 0 where nothing is, and a
+    // byte that says which keys have to be looked for in the next group as well, one bit for
+    // every 8th of all marks. (After Boost's `unordered_flat_map`.)
+    //
+    // All marks of a group are compared at once. They are so few bytes that they stay in the
+    // cache, and nothing else has to be read for a key that is not there. An empty map has
+    // `__NO_MARKS`, so that a search needs no test for it.
+    marks: [u64]
+    // 64 bytes for each group: 15 times a u32, the position of the key, then 4 bits for each
+    // bit of that byte, which count the keys that went further, so that it can be cleared.
+    slots: [u64]
+    // How many bits of the hash to leave out, see `__shift`.
+    shift: u64
+    seed: i64
+}
+
+fn __show_Map<K, V>(mut to: str, m: Map<K, V>) {
+    push_str(mut to, "\{")
+    for i in 0..len(m.keys) {
+        if i > 0 { push_str(mut to, ", ") }
+        __show(mut to, m.keys[i])
+        push_str(mut to, ": ")
+        __show(mut to, m.vals[i])
+    }
+    push_str(mut to, "}")
+}
+const __NO_MARKS: [u64; 2] = [0, 0]
+fn __no_marks() -> [u64] {
+    var marks: [u64] = []
+    __set(marks, __addr(__NO_MARKS), 2, 0)
+    marks
+}
+fn new_map<K: Key, V>() -> Map<K, V> {
+    Map { keys: [], vals: [], marks: __no_marks(), slots: [], shift: 56, seed: __map_seed() }
+}
+/// The same entries in the same order.
+fn ==<K: Key, V: Equal>(a: Map<K, V>, b: Map<K, V>) -> bool { a.keys == b.keys && a.vals == b.vals }
+/// Leaves the highest bits of the hash: the first group to look at, then 8 bits for the mark.
+/// These are what `w` stands for below. The number of groups is a power of 2.
+fn __shift(marks: [u64]) -> u64 { 57 - __low_zeros(len(marks) as u64) as u64 }
+fn __mark(w: u64) -> u8 { max(w as u8, 1) }
+/// 16 times that. The CPU needs long to bring a number into a vector, but not to fill one from
+/// memory, so the marks stand in a table four times each, as in Boost. In everyday builds the
+/// short way is shorter.
+fn __marks(w: u64) -> u8x16 {
+    if !__optimized() { return u8x16(__mark(w)) }
+    let four = u32x4(__load::<u32>(__addr(__MARKS), (w & 255) as i64))
+    __load::<u8x16>(__addr(four))
+}
+// Written out, so that no build has to work it out.
+const __MARKS: [u32; 256] = [
+    0x01010101, 0x01010101, 0x02020202, 0x03030303, 0x04040404, 0x05050505, 0x06060606, 0x07070707,
+    0x08080808, 0x09090909, 0x0A0A0A0A, 0x0B0B0B0B, 0x0C0C0C0C, 0x0D0D0D0D, 0x0E0E0E0E, 0x0F0F0F0F,
+    0x10101010, 0x11111111, 0x12121212, 0x13131313, 0x14141414, 0x15151515, 0x16161616, 0x17171717,
+    0x18181818, 0x19191919, 0x1A1A1A1A, 0x1B1B1B1B, 0x1C1C1C1C, 0x1D1D1D1D, 0x1E1E1E1E, 0x1F1F1F1F,
+    0x20202020, 0x21212121, 0x22222222, 0x23232323, 0x24242424, 0x25252525, 0x26262626, 0x27272727,
+    0x28282828, 0x29292929, 0x2A2A2A2A, 0x2B2B2B2B, 0x2C2C2C2C, 0x2D2D2D2D, 0x2E2E2E2E, 0x2F2F2F2F,
+    0x30303030, 0x31313131, 0x32323232, 0x33333333, 0x34343434, 0x35353535, 0x36363636, 0x37373737,
+    0x38383838, 0x39393939, 0x3A3A3A3A, 0x3B3B3B3B, 0x3C3C3C3C, 0x3D3D3D3D, 0x3E3E3E3E, 0x3F3F3F3F,
+    0x40404040, 0x41414141, 0x42424242, 0x43434343, 0x44444444, 0x45454545, 0x46464646, 0x47474747,
+    0x48484848, 0x49494949, 0x4A4A4A4A, 0x4B4B4B4B, 0x4C4C4C4C, 0x4D4D4D4D, 0x4E4E4E4E, 0x4F4F4F4F,
+    0x50505050, 0x51515151, 0x52525252, 0x53535353, 0x54545454, 0x55555555, 0x56565656, 0x57575757,
+    0x58585858, 0x59595959, 0x5A5A5A5A, 0x5B5B5B5B, 0x5C5C5C5C, 0x5D5D5D5D, 0x5E5E5E5E, 0x5F5F5F5F,
+    0x60606060, 0x61616161, 0x62626262, 0x63636363, 0x64646464, 0x65656565, 0x66666666, 0x67676767,
+    0x68686868, 0x69696969, 0x6A6A6A6A, 0x6B6B6B6B, 0x6C6C6C6C, 0x6D6D6D6D, 0x6E6E6E6E, 0x6F6F6F6F,
+    0x70707070, 0x71717171, 0x72727272, 0x73737373, 0x74747474, 0x75757575, 0x76767676, 0x77777777,
+    0x78787878, 0x79797979, 0x7A7A7A7A, 0x7B7B7B7B, 0x7C7C7C7C, 0x7D7D7D7D, 0x7E7E7E7E, 0x7F7F7F7F,
+    0x80808080, 0x81818181, 0x82828282, 0x83838383, 0x84848484, 0x85858585, 0x86868686, 0x87878787,
+    0x88888888, 0x89898989, 0x8A8A8A8A, 0x8B8B8B8B, 0x8C8C8C8C, 0x8D8D8D8D, 0x8E8E8E8E, 0x8F8F8F8F,
+    0x90909090, 0x91919191, 0x92929292, 0x93939393, 0x94949494, 0x95959595, 0x96969696, 0x97979797,
+    0x98989898, 0x99999999, 0x9A9A9A9A, 0x9B9B9B9B, 0x9C9C9C9C, 0x9D9D9D9D, 0x9E9E9E9E, 0x9F9F9F9F,
+    0xA0A0A0A0, 0xA1A1A1A1, 0xA2A2A2A2, 0xA3A3A3A3, 0xA4A4A4A4, 0xA5A5A5A5, 0xA6A6A6A6, 0xA7A7A7A7,
+    0xA8A8A8A8, 0xA9A9A9A9, 0xAAAAAAAA, 0xABABABAB, 0xACACACAC, 0xADADADAD, 0xAEAEAEAE, 0xAFAFAFAF,
+    0xB0B0B0B0, 0xB1B1B1B1, 0xB2B2B2B2, 0xB3B3B3B3, 0xB4B4B4B4, 0xB5B5B5B5, 0xB6B6B6B6, 0xB7B7B7B7,
+    0xB8B8B8B8, 0xB9B9B9B9, 0xBABABABA, 0xBBBBBBBB, 0xBCBCBCBC, 0xBDBDBDBD, 0xBEBEBEBE, 0xBFBFBFBF,
+    0xC0C0C0C0, 0xC1C1C1C1, 0xC2C2C2C2, 0xC3C3C3C3, 0xC4C4C4C4, 0xC5C5C5C5, 0xC6C6C6C6, 0xC7C7C7C7,
+    0xC8C8C8C8, 0xC9C9C9C9, 0xCACACACA, 0xCBCBCBCB, 0xCCCCCCCC, 0xCDCDCDCD, 0xCECECECE, 0xCFCFCFCF,
+    0xD0D0D0D0, 0xD1D1D1D1, 0xD2D2D2D2, 0xD3D3D3D3, 0xD4D4D4D4, 0xD5D5D5D5, 0xD6D6D6D6, 0xD7D7D7D7,
+    0xD8D8D8D8, 0xD9D9D9D9, 0xDADADADA, 0xDBDBDBDB, 0xDCDCDCDC, 0xDDDDDDDD, 0xDEDEDEDE, 0xDFDFDFDF,
+    0xE0E0E0E0, 0xE1E1E1E1, 0xE2E2E2E2, 0xE3E3E3E3, 0xE4E4E4E4, 0xE5E5E5E5, 0xE6E6E6E6, 0xE7E7E7E7,
+    0xE8E8E8E8, 0xE9E9E9E9, 0xEAEAEAEA, 0xEBEBEBEB, 0xECECECEC, 0xEDEDEDED, 0xEEEEEEEE, 0xEFEFEFEF,
+    0xF0F0F0F0, 0xF1F1F1F1, 0xF2F2F2F2, 0xF3F3F3F3, 0xF4F4F4F4, 0xF5F5F5F5, 0xF6F6F6F6, 0xF7F7F7F7,
+    0xF8F8F8F8, 0xF9F9F9F9, 0xFAFAFAFA, 0xFBFBFBFB, 0xFCFCFCFC, 0xFDFDFDFD, 0xFEFEFEFE, 0xFFFFFFFF,
+]
+fn __find<K>(keys: [K], marks: [u64], slots: [u64], key: K, w: u64) -> i64 {
+    let place = __find_place(keys, marks, slots, key, w, true)
+    if place < 0 { -1 } else { __load::<u32>(__ptr(slots), place) as i64 }
+}
+/// The place of this key, counted in 16 for each group, or -1. `soon` says that its group in
+/// `slots` is likely to be needed: then it comes from memory while the marks are on their way.
+fn __find_place<K>(keys: [K], marks: [u64], slots: [u64], key: K, w: u64, soon: bool) -> i64 {
+    // The less there is to do from one look-up to the next, the more of them wait for memory
+    // at the same time.
+    let first = (w >> 8 << 4) as i64
+    if soon { __prefetch(__ptr(slots) + (first << 2)) }
+    let p = __ptr(marks) + first
+    // Everyday builds do not merge `__marks`, so it is written out for them.
+    let low = w & 255
+    let same = if __optimized() { __lane_bits(__load::<u8x16>(p) == __marks(w)) } else {
+        __lane_bits(__load::<u8x16>(p) == u8x16((low + (low == 0) as u64) as u8))
+    }
+    var hits = same & 0x7FFF
+    while hits != 0 {
+        let place = first + __low_zeros(hits)
+        if __at(keys, __load::<u32>(__ptr(slots), place) as i64) == key { return place }
+        hits &= hits - 1
+    }
+    if __load::<u8>(p + 15) as u64 >> (w & 7) & 1 == 0 { -1 } else { __find_far(keys, marks, slots, key, w) }
+}
+/// Goes on after the first group. Rare, so it is on its own.
+fn __find_far<K>(keys: [K], marks: [u64], slots: [u64], key: K, w: u64) -> i64 {
+    let groups = len(marks) >> 1
+    let all = __marks(w)
+    var g = (w >> 8) as i64
+    // 1 further, then 2, then 3: comes by each group once. After that the key is nowhere,
+    // even if all groups say that something went further.
+    for step in 1..groups {
+        g = (g + step) & (groups - 1)
+        let p = __ptr(marks) + g * 16
+        var hits = __lane_bits(__load::<u8x16>(p) == all) & 0x7FFF
+        while hits != 0 {
+            let place = g * 16 + __low_zeros(hits)
+            if __at(keys, __load::<u32>(__ptr(slots), place) as i64) == key { return place }
+            hits &= hits - 1
+        }
+        if __load::<u8>(p + 15) as u64 >> (w & 7) & 1 == 0 { return -1 }
+    }
+    -1
+}
+fn __place(mut marks: [u64], mut slots: [u64], w: u64, at: i64) {
+    let first = (w >> 8 << 4) as i64
+    let p = __ptr(marks) + first
+    let free = __lane_bits(__load::<u8x16>(p) == u8x16(0)) & 0x7FFF
+    if free == 0 {
+        __place_far(mut marks, mut slots, w, at)
+        return
+    }
+    let k = __low_zeros(free)
+    let low = w & 255
+    __store(p, (low + (low == 0) as u64) as u8, k)
+    __store(__ptr(slots) + (first << 2), at as u32, k)
+}
+/// The first group is full. Rare, so it is on its own.
+fn __place_far(mut marks: [u64], mut slots: [u64], w: u64, at: i64) {
+    var g = (w >> 8) as i64
+    var step = 0
+    while true {
+        let p = __ptr(marks) + (g << 4)
+        let q = __ptr(slots) + (g << 6)
+        let free = __lane_bits(__load::<u8x16>(p) == u8x16(0)) & 0x7FFF
+        if free != 0 {
+            let k = __low_zeros(free)
+            __store(p, __mark(w), k)
+            __store(q, at as u32, k)
+            return
+        }
+        __store(p + 15, __load::<u8>(p + 15) | 1 << (w & 7) as u8)
+        // A count that reaches 15 stays there: the bit is then never cleared, which is slower
+        // but not wrong.
+        let (counts, bits) = (__load::<u32>(q + 60), (w & 7) as u32 * 4)
+        if counts >> bits & 15 != 15 { __store(q + 60, counts + (1 << bits)) }
+        step += 1
+        g = (g + step) & ((len(marks) >> 1) - 1)
+    }
+}
+/// `w` of a key whose first group is going to be needed: it starts to come from memory.
+fn __hash_ahead<K>(key: K, marks: [u64], slots: [u64], shift: u64, seed: i64) -> u64 {
+    let w = __hash_key(key, seed) >> shift
+    let g = (w >> 8) as i64
+    __prefetch(__ptr(marks) + g * 16)
+    __prefetch(__ptr(slots) + g * 64)
+    w
+}
+/// Adds a key that is not there yet, and gives its position.
+fn __add_key<K>(mut keys: [K], mut marks: [u64], mut slots: [u64], mut shift: u64, move key: K, h: u64, seed: i64) -> i64 {
+    let at = len(keys)
+    // Up to 13 of 15 places are used. There are 8 words of `slots` for each group.
+    if at * 8 >= len(slots) * 13 { __more_slots(keys, mut marks, mut slots, mut shift, seed) }
+    __place(mut marks, mut slots, h >> shift, at)
+    push(mut keys, key)
+    at
+}
+fn __more_slots<K>(keys: [K], mut marks: [u64], mut slots: [u64], mut shift: u64, seed: i64) {
+    if len(keys) > 1000000000 { panic("a map cannot hold more than a billion entries") }
+    // 1 group, 4, 16, 64, then always twice as many: small ones soon have enough.
+    marks = list(max((len(slots) >> 2) * if len(slots) < 512 { 4 } else { 2 }, 2), 0 as u64)
+    slots = list(len(marks) * 4, 0 as u64)
+    shift = __shift(marks)
+    if len(marks) <= 1024 {
+        for i in 0..len(keys) { __place(mut marks, mut slots, __hash_key(__at(keys, i), seed) >> shift, i) }
+        return
+    }
+    // What is not in the cache comes from memory 16 at a time.
+    var ws: [u64; 16] = [0; 16]
+    for from in 0..len(keys) by 16 {
+        let n = min(len(keys) - from, 16)
+        for i in 0..n { ws[i] = __hash_ahead(__at(keys, from + i), marks, slots, shift, seed) }
+        for i in 0..n { __place(mut marks, mut slots, ws[i], from + i) }
+    }
+}
+/// Position of the key, adding it with this value if it is new.
+/// `m.vals[entry(mut m, key, 0)] += 1` counts things.
+fn entry<K: Key, V>(mut m: Map<K, V>, move key: K, move value: V) -> i64 {
+    let h = __hash_key(key, m.seed)
+    let place = __find_place(m.keys, m.marks, m.slots, key, h >> m.shift, true)
+    if place < 0 { __new_entry(mut m, key, value, h) } else { __load::<u32>(__ptr(m.slots), place) as i64 }
+}
+// On its own, so that finding a key again stays small enough to be done in place.
+fn __new_entry<K, V>(mut m: Map<K, V>, move key: K, move value: V, h: u64) -> i64 {
+    push(mut m.vals, value)
+    __add_key(mut m.keys, mut m.marks, mut m.slots, mut m.shift, key, h, m.seed)
+}
+fn set<K: Key, V>(mut m: Map<K, V>, move key: K, move value: V) {
+    let h = __hash_key(key, m.seed)
+    let found = __find(m.keys, m.marks, m.slots, key, h >> m.shift)
+    if found >= 0 {
+        m.vals[found] = value
+        return
+    }
+    _ = __new_entry(mut m, key, value, h)
+}
+/// A copy of the value, if the key is there.
+fn get<K: Key, V>(m: Map<K, V>, key: K) -> Option<V> {
+    let at = __find(m.keys, m.marks, m.slots, key, __hash_key(key, m.seed) >> m.shift)
+    if at < 0 { None } else { Some(copy(m.vals[at])) }
+}
+fn get_or<K: Key, V>(m: Map<K, V>, key: K, move other: V) -> V {
+    let at = __find(m.keys, m.marks, m.slots, key, __hash_key(key, m.seed) >> m.shift)
+    if at < 0 { other } else { copy(m.vals[at]) }
+}
+/// Position in `keys` and `vals`, for reading or changing without a copy.
+fn position<K: Key, V>(m: Map<K, V>, key: K) -> Option<i64> {
+    let at = __find(m.keys, m.marks, m.slots, key, __hash_key(key, m.seed) >> m.shift)
+    if at < 0 { None } else { Some(at) }
+}
+fn has_key<K: Key, V>(m: Map<K, V>, key: K) -> bool {
+    __find_place(m.keys, m.marks, m.slots, key, __hash_key(key, m.seed) >> m.shift, false) >= 0
+}
+/// Removes the key with this `w`, which is at this place, and gives its position. The last
+/// key, for which `w` is `moved`, goes there.
+fn __drop_key<K>(mut keys: [K], mut marks: [u64], mut slots: [u64], place: i64, w: u64, moved: u64) -> i64 {
+    let at = __load::<u32>(__ptr(slots), place) as i64
+    if (w >> 8) as i64 != place >> 4 { __uncount(mut marks, mut slots, place, w) }
+    __store(__ptr(marks) + place, 0 as u8)
+    let last = len(keys) - 1
+    if at != last {
+        // Mostly the first one with this mark in its first group.
+        let first = (moved >> 8 << 4) as i64
+        let hits = __lane_bits(__load::<u8x16>(__ptr(marks) + first) == __marks(moved)) & 0x7FFF
+        var slot = __ptr(slots) + (first << 2) + __low_zeros(hits | 1 << 14) * 4
+        if hits == 0 || __load::<u32>(slot) as i64 != last { slot = __slot_of(marks, slots, moved, last) }
+        __store(slot, at as u32)
+    }
+    _ = __swap_out(mut keys, at)
+    at
+}
+/// The groups that this key had to pass do not count it any more. Rare, so it is on its own.
+fn __uncount(mut marks: [u64], mut slots: [u64], place: i64, w: u64) {
+    var g = (w >> 8) as i64
+    var step = 0
+    while g != place >> 4 {
+        let q = __ptr(slots) + g * 64 + 60
+        let (counts, bit) = (__load::<u32>(q), (w & 7) as u32)
+        let n = counts >> bit * 4 & 15
+        if n != 15 { __store(q, counts - (1 << bit * 4)) }
+        if n == 1 {
+            let p = __ptr(marks) + g * 16 + 15
+            __store(p, __load::<u8>(p) - (1 << bit as u8))
+        }
+        step += 1
+        g = (g + step) & ((len(marks) >> 1) - 1)
+    }
+}
+/// `swap_remove` for a position that cannot be negative. Its message is ready, so it is short.
+fn __swap_out<T>(mut xs: [T], at: i64) -> T {
+    let last = len(xs) - 1
+    if at > last { panic("the entries of a map were changed from outside") }
+    let item = __take(mut xs, at)
+    if at != last { __init(mut xs, at, __take(mut xs, last)) }
+    __set_len(xs, last)
+    item
+}
+/// Address of the position of the key that has this `w` and position.
+fn __slot_of(marks: [u64], slots: [u64], w: u64, at: i64) -> i64 {
+    let all = __marks(w)
+    var g = (w >> 8) as i64
+    var step = 0
+    while true {
+        var hits = __lane_bits(__load::<u8x16>(__ptr(marks) + g * 16) == all) & 0x7FFF
+        while hits != 0 {
+            let slot = __ptr(slots) + g * 64 + __low_zeros(hits) * 4
+            if __load::<u32>(slot) as i64 == at { return slot }
+            hits &= hits - 1
+        }
+        step += 1
+        if step > len(marks) >> 1 { panic("the entries of a map were changed from outside") }
+        g = (g + step) & ((len(marks) >> 1) - 1)
+    }
+    0
+}
+/// Removes the key and returns its value.
+fn delete<K: Key, V>(mut m: Map<K, V>, key: K) -> Option<V> {
+    if len(m.keys) == 0 { return None }
+    // Before looking for the key, so that both groups come from memory at the same time.
+    let moved = __hash_ahead(__at(m.keys, len(m.keys) - 1), m.marks, m.slots, m.shift, m.seed)
+    let w = __hash_key(key, m.seed) >> m.shift
+    let place = __find_place(m.keys, m.marks, m.slots, key, w, true)
+    if place < 0 { return None }
+    Some(__swap_out(mut m.vals, __drop_key(mut m.keys, mut m.marks, mut m.slots, place, w, moved)))
+}

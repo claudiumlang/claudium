@@ -1,0 +1,41 @@
+//skip linux-arm64 wasm macos-arm64
+//> 3f800000 [0, 0, 128, 63]
+//> 512
+//> 9 [0, 1, 4, 9, 16, 25] 14
+//> Pair { a: 7, b: 1.5 } 16 true Pair { a: 0, b: 0.0 } 0.0
+//> 142 6
+//> 3.75 72057594037927936
+//> 14
+//> 513
+struct Pair { a: i32, b: f64 }
+union Bits { whole: u32, bytes: [u8; 4], real: f32 }
+fn main() {
+    let u = Bits { real: 1.0 }
+    var w = Bits { whole: 0 }
+    unsafe {
+        print("{u.whole:x} {u.bytes}")
+        w.bytes[1] = 2
+        print(w.whole)
+        let p = allocate(48)
+        for i in 0..6 { poke(p + i * 8, i * i) }
+        print("{peek::<i64>(p + 24)} {view::<i64>(p, 6)} {sum(view::<i64>(p + 8, 3))}")
+        poke(p, Pair { a: 7, b: 1.5 })
+        copy_bytes(p + 16, p, 16)
+        print("{peek::<Pair>(p + 16)} {p + 16 - p} {(p as i64 + 8) as ptr == p + 8} {zeroed::<Pair>()} {zeroed::<f32>()}")
+        free(p, 48)
+        let (q, r) = asm("div rbx", rax = 1000, rdx = 0, rbx = 7) -> (rax, rdx)
+        print("{q} {r}")
+        print("{asm("addsd xmm0, xmm3", xmm0 = 1.5, xmm3 = 2.25) -> xmm0} {asm("bswap rdi", rdi = 1) -> rdi}")
+        let xs = [3, 1, 4, 1, 5]
+        let total = asm("""
+            xor eax, eax
+        1:  add rax, [rsi + rcx * 8 - 8]
+            dec rcx
+            jnz 1b
+        """, rsi = address(xs), rcx = len(xs)) -> rax
+        print(total)
+        asm("mov r12, 5; mov rbx, 6; std")
+    }
+    let v = unsafe { w.whole + 1 }
+    print(v)
+}

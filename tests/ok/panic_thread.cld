@@ -1,0 +1,9 @@
+import "std/thread"
+//exit 101
+//stderr panic at panic_thread.cld:6:28: position 3 is out of range, the length is 1
+fn main() {
+    let xs = [1]
+    let t = spawn(fn() { xs[len(xs) + 2] })
+    print(wait(t))
+}
+//skip wasm

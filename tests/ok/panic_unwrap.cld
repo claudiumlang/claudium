@@ -1,0 +1,4 @@
+fn none() -> Option<i64> { None }
+fn main() { print(unwrap(none())) }
+//stderr panic_unwrap.cld:2:
+//exit 101

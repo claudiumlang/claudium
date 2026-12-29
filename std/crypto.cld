@@ -1,0 +1,142 @@
+// Random numbers fit for secrets, and SHA-256.
+import "std/io"
+
+/// Bytes nobody can guess, from the system.
+fn secret_bytes(n: i64) -> str {
+    var s = ""
+    if n <= 0 { return s }
+    __grow_str(mut s, n)
+    while len(s) < n {
+        // Some systems take the size as 32 bits.
+        let k = __syscall(318, __ptr(s) + len(s), min(n - len(s), 1 << 30), 0)
+        if k > 0 { __set_len(s, len(s) + k) } else if k != -4 { panic("the system gives no random numbers: {__error(k)}") }
+    }
+    s
+}
+/// A number nobody can guess, from 0 up to, but not including, n.
+fn secret_below(n: i64) -> i64 {
+    if n <= 0 { panic("secret_below needs a number above zero, found {n}") }
+    // The last, incomplete stretch would make small numbers more likely.
+    let limit = 0x7FFFFFFFFFFFFFFF / n * n
+    while true {
+        let s = secret_bytes(8)
+        let x = __load::<i64>(__ptr(s)) & 0x7FFFFFFFFFFFFFFF
+        if x < limit { return x % n }
+    }
+    0
+}
+/// Compares without giving away, by the time it takes, how much is right.
+fn same_secret(a: str, b: str) -> bool {
+    if len(a) != len(b) { return false }
+    var different: u8 = 0
+    for i in 0..len(a) { different |= a[i] ^ b[i] }
+    different == 0
+}
+/// Two digits for every byte.
+fn hex(bytes: str) -> str {
+    var s = ""
+    let digits = "0123456789abcdef"
+    for i in 0..len(bytes) {
+        push_byte(mut s, digits[(bytes[i] >> 4) as i64])
+        push_byte(mut s, digits[(bytes[i] & 15) as i64])
+    }
+    s
+}
+fn from_hex(text: str) -> Option<str> {
+    if len(text) % 2 != 0 { return None }
+    var s = ""
+    var high: u8 = 0
+    for i in 0..len(text) {
+        let c = text[i]
+        let d = match c {
+            '0'..='9' => c - '0'
+            'a'..='f' => c - 'a' + 10
+            'A'..='F' => c - 'A' + 10
+            _ => return None
+        }
+        if i % 2 == 0 { high = d << 4 } else { push_byte(mut s, high | d) }
+    }
+    Some(s)
+}
+
+const __ROUND: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+]
+
+/// For data that comes in pieces.
+struct Sha256 { state: [u32; 8], rest: str, size: i64 }
+
+fn new_sha256() -> Sha256 {
+    Sha256 { state: [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+    ], rest: "", size: 0 }
+}
+fn __turn(x: u32, n: u32) -> u32 { x >> n | x << (32 - n) }
+fn __sha_block(mut h: [u32; 8], p: i64) {
+    var w: [u32; 64] = [0; 64]
+    for i in 0..16 {
+        let at = p + 4 * i
+        w[i] = __load::<u8>(at) as u32 << 24 | __load::<u8>(at + 1) as u32 << 16 | __load::<u8>(at + 2) as u32 << 8 | __load::<u8>(at + 3) as u32
+    }
+    for i in 16..64 {
+        let (a, b) = (w[i - 15], w[i - 2])
+        w[i] = w[i - 16] + (__turn(a, 7) ^ __turn(a, 18) ^ a >> 3) + w[i - 7] + (__turn(b, 17) ^ __turn(b, 19) ^ b >> 10)
+    }
+    var (a, b, c, d) = (h[0], h[1], h[2], h[3])
+    var (e, f, g, k) = (h[4], h[5], h[6], h[7])
+    for i in 0..64 {
+        let x = k + (__turn(e, 6) ^ __turn(e, 11) ^ __turn(e, 25)) + (g ^ e & (f ^ g)) + __ROUND[i] + w[i]
+        let y = (__turn(a, 2) ^ __turn(a, 13) ^ __turn(a, 22)) + (a & b ^ a & c ^ b & c)
+        k = g
+        g = f
+        f = e
+        e = d + x
+        d = c
+        c = b
+        b = a
+        a = x + y
+    }
+    for i, v in [a, b, c, d, e, f, g, k] { h[i] += v }
+}
+fn hash_more(mut s: Sha256, data: str) {
+    s.size += len(data)
+    var at = 0
+    if len(s.rest) > 0 {
+        at = min(64 - len(s.rest), len(data))
+        push_str(mut s.rest, data[..at])
+        if len(s.rest) < 64 { return }
+        __sha_block(mut s.state, __ptr(s.rest))
+        s.rest = ""
+    }
+    while len(data) - at >= 64 {
+        __sha_block(mut s.state, __ptr(data) + at)
+        at += 64
+    }
+    push_str(mut s.rest, data[at..])
+}
+/// The 32 bytes of the hash.
+fn hash_end(move s: Sha256) -> str {
+    var h = s
+    let bits = h.size * 8
+    var tail = "\x80"
+    while (h.size + len(tail)) % 64 != 56 { push_byte(mut tail, 0) }
+    for k in 56..=0 by -8 { push_byte(mut tail, (bits >> k & 255) as u8) }
+    hash_more(mut h, tail)
+    var out = ""
+    for i in 0..8 { for k in 24..=0 by -8 { push_byte(mut out, (h.state[i] >> k as u32 & 255) as u8) } }
+    out
+}
+/// The 32 bytes of the hash; `hex(sha256(x))` is the usual way to write it.
+/// Too fast for storing passwords: use a library made for those.
+fn sha256(data: str) -> str {
+    var s = new_sha256()
+    hash_more(mut s, data)
+    hash_end(s)
+}

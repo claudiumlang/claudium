@@ -1,0 +1,5 @@
+//exit 101
+//stderr this function holds something that cannot be copied
+struct F { fd: i64, drop shut }
+fn shut(mut f: F) { print("shut {f.fd}") }
+fn main() { let f = F { fd: 3 }; let g = fn() { print(f.fd) }; let h = copy(g); h() }

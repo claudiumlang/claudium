@@ -1,0 +1,393 @@
+// Work on several CPU cores. Threads never share changing memory by accident:
+// what a function that is kept uses becomes its own, and does not change. A
+// `Shared` value and a `Channel` are the two ways for threads to meet.
+
+// ---- starting and ending ----
+
+/// Runs `code(arg)` on a new thread. The state holds the 8 MB stack too, whose
+/// lowest part stays forbidden so that running out of it is always caught.
+fn __launch(code: i64, arg: i64) {
+    let rt = __rt()
+    if __checked() { __atomic_add(rt + __AT_RUNNING, 1) }
+    __lock(rt + __AT_THREADS_LOCK)
+    // One that has just finished something else starts at once.
+    let idle = __load::<i64>(rt + __AT_IDLE_THREAD)
+    if idle != 0 {
+        __store(rt + __AT_IDLE_THREAD, __load::<i64>(idle + __AT_NEXT_STATE))
+        __store(idle + __AT_WORK, code)
+        __store(idle + __AT_ARGUMENT, arg)
+        __atomic_swap(idle + __AT_WOKEN, 1)
+        __unlock(rt + __AT_THREADS_LOCK)
+        __syscall(202, idle + __AT_WOKEN, 129, 1)
+        return
+    }
+    var tls = __load::<i64>(rt + __AT_FREE_STATE)
+    if tls != 0 { __store(rt + __AT_FREE_STATE, __load::<i64>(tls + __AT_NEXT_STATE)) }
+    __unlock(rt + __AT_THREADS_LOCK)
+    if tls == 0 {
+        // Pages are only used once touched; 16384 means: do not reserve them.
+        let base = __syscall(9, 0, 8388608, 3, 34 + 16384, -1, 0)
+        if base < 0 && base > -4096 { panic("no memory for another thread") }
+        // First what is needed when the stack is used up, then the part that catches it.
+        __syscall(10, base + 16384, 65536, 0)
+        tls = base + 8388608 - 4096
+        __store(tls, tls)
+    }
+    // Its last user may still be leaving. The system clears this when it has.
+    while true {
+        let old = __atomic_load(tls + __AT_NUMBER)
+        if old == 0 { break }
+        __syscall(202, tls + __AT_NUMBER, 0, old, 0)
+    }
+    __store(tls + __AT_WORK, code)
+    __store(tls + __AT_WOKEN, 0)
+    __store(tls + __AT_ARGUMENT, arg)
+    let body = fn(at: i64) { __thread_body(at) }
+    let start = __load::<i64>(__addr(body))
+    if __has_c() {
+        // C libraries keep state of their own for every thread.
+        __store(tls + __AT_NUMBER, 1)
+        let id: [i64; 1] = [0]
+        if __pthread(__addr(id), start, tls) != 0 { panic("the system cannot start another thread") }
+        __pthread_detach(id[0])
+    } else if __os() >= 2 {
+        __store(tls + __AT_NUMBER, 1)
+        if __syscall(1001, start, tls) < 0 { panic("the system cannot start another thread") }
+    } else {
+        __store(tls - 16, start)
+        __store(tls - 8, tls)
+        // Everything in common, and this thread's number at 1032 until it ends.
+        if __clone(0x350F00, tls - 16, tls + __AT_NUMBER, tls + __AT_NUMBER) < 0 { panic("the system cannot start another thread") }
+    }
+}
+fn __thread_body(tls: i64) {
+    __set_tls(tls)
+    let rt = __rt()
+    if __has_c() { __store(tls + __AT_C_SELF, __pthread_self()) }
+    if __os() < 2 { __crash_stack(tls + 4096 - 8388608) }
+    while true {
+        __deref::<fn(i64)>(tls + __AT_WORK)(__load::<i64>(tls + __AT_ARGUMENT))
+        if !__more_work(rt, tls) { break }
+    }
+    // The state, with the memory in its free lists, goes to the next thread. Not so
+    // what the stack has used; below here nothing does any more.
+    if !__has_c() && __os() < 2 {
+        let here: [i64; 1] = [0]
+        let low = tls + __AT_OUT - 8388608 + 81920
+        __syscall(28, low, (__addr(here) & -4096) - 16384 - low, 4)
+    }
+    __lock(rt + __AT_THREADS_LOCK)
+    __store(tls + __AT_NEXT_STATE, __load::<i64>(rt + __AT_FREE_STATE))
+    __store(rt + __AT_FREE_STATE, tls)
+    __unlock(rt + __AT_THREADS_LOCK)
+    if __has_c() || __os() >= 2 {
+        __atomic_swap(tls + __AT_NUMBER, 0)
+        __syscall(202, tls + __AT_NUMBER, 1, 1)
+    } else {
+        __syscall(60, 0)
+    }
+}
+
+/// Starting a thread takes far longer than waking one, so it stays for a moment.
+fn __more_work(rt: i64, tls: i64) -> bool {
+    __lock(rt + __AT_THREADS_LOCK)
+    __store(tls + __AT_WOKEN, 0)
+    __store(tls + __AT_NEXT_STATE, __load::<i64>(rt + __AT_IDLE_THREAD))
+    __store(rt + __AT_IDLE_THREAD, tls)
+    if __checked() { __atomic_add(rt + __AT_RUNNING, -1) }
+    __unlock(rt + __AT_THREADS_LOCK)
+    let most: [i64; 2] = [0, 100000000]
+    __syscall(202, tls + __AT_WOKEN, 128, 0, __addr(most))
+    __lock(rt + __AT_THREADS_LOCK)
+    let more = __atomic_load(tls + __AT_WOKEN) == 1
+    if !more {
+        var at = rt + __AT_IDLE_THREAD
+        while __load::<i64>(at) != tls { at = __load::<i64>(at) + 1064 }
+        __store(at, __load::<i64>(tls + __AT_NEXT_STATE))
+    }
+    __unlock(rt + __AT_THREADS_LOCK)
+    more
+}
+
+/// A running thread, and later its result. The block at `at`: 0 whether it is
+/// done, 8 how many still need the block, 16 whether the result was taken, 24
+/// the work, 40 the result.
+struct Thread<T> { at: i64, drop __let_go }
+
+/// Starts `work` on a new thread. The program ends when `main` does, even if
+/// threads are still running, so `wait` for those that matter.
+fn spawn<T>(move work: fn() -> T) -> Thread<T> {
+    let at = __alloc(40 + __size_of::<T>())
+    __store(at, 0)
+    __store(at + 8, 2)
+    __store(at + 16, 0)
+    __write::<fn() -> T>(at + 24, work)
+    let body = fn(at: i64) { __run::<T>(at) }
+    __launch(__load::<i64>(__addr(body)), at)
+    Thread { at: at }
+}
+fn __run<T>(at: i64) {
+    let work = __read::<fn() -> T>(at + 24)
+    __write::<T>(at + 40, work())
+    drop(work)
+    __atomic_swap(at, 1)
+    __wake(at, 2147483647)
+    __release_thread::<T>(at)
+}
+fn __release_thread<T>(at: i64) {
+    if __atomic_add(at + 8, -1) != 1 { return }
+    if __load::<i64>(at + 16) == 0 { let unused = __read::<T>(at + 40) }
+    __free(at, 40 + __size_of::<T>())
+}
+fn __let_go<T>(mut t: Thread<T>) {
+    __release_thread::<T>(t.at)
+}
+/// Waits until the thread has ended, and gives its result.
+fn wait<T>(move t: Thread<T>) -> T {
+    while __atomic_load(t.at) == 0 { __wait(t.at, 0) }
+    __store(t.at + 16, 1)
+    __read::<T>(t.at + 40)
+}
+fn is_done<T>(t: Thread<T>) -> bool {
+    __atomic_load(t.at) != 0
+}
+
+// ---- a value for several threads ----
+
+/// One value with several owners. A copy is another owner of the same value.
+/// The block at `at`: 0 how many owners, 8 the lock, 16 who has it, 24 the value.
+struct Shared<T> { at: i64, drop __leave, copy __join }
+
+fn share<T>(move value: T) -> Shared<T> {
+    let at = __alloc(24 + __size_of::<T>())
+    __store(at, 1)
+    __store(at + 8, 0)
+    __store(at + 16, 0)
+    __write::<T>(at + 24, value)
+    Shared { at: at }
+}
+fn __join<T>(s: Shared<T>) -> Shared<T> {
+    __atomic_add(s.at, 1)
+    Shared { at: s.at }
+}
+fn __leave<T>(mut s: Shared<T>) {
+    if __atomic_add(s.at, -1) != 1 { return }
+    let last = __read::<T>(s.at + 24)
+    __free(s.at, 24 + __size_of::<T>())
+}
+fn __enter(at: i64) {
+    // Only if it is taken can the taker be this thread. A look at that before would fetch
+    // the memory twice from the core that had it last: to read, and then to write.
+    if __atomic_cas(at + 8, 0, 1) != 0 {
+        if __atomic_load(at + 16) == __me() { panic("this {if __in_task() { "task" } else { "thread" }} is already using this `Shared` value") }
+        __lock_slowly(at + 8)
+    }
+    // Only compared with the reader's own number, which nobody else writes.
+    __store(at + 16, __me())
+}
+/// A number for this thread, or for the task it runs.
+fn __me() -> i64 {
+    if __in_task() { __load::<i64>(__load::<i64>(__tls() + __AT_LOOP) + 16) } else { __tls() }
+}
+fn __exit(at: i64) {
+    __store(at + 16, 0)
+    __unlock(at + 8)
+}
+/// Lets `use` read and change the value while all other threads wait. Gives
+/// what `use` gives.
+fn with<T, R>(s: Shared<T>, use: fn(mut T) -> R) -> R {
+    __enter(s.at)
+    let result = use(mut __deref::<T>(s.at + 24))
+    __exit(s.at)
+    result
+}
+/// A copy of the value as it is now.
+fn value_of<T>(s: Shared<T>) -> T {
+    __enter(s.at)
+    let v = copy(__deref::<T>(s.at + 24))
+    __exit(s.at)
+    v
+}
+
+// ---- passing values along ----
+
+/// A line of values from any number of threads to any number of threads. A
+/// copy is another end of the same line. The block at `at`: 0 how many ends,
+/// 8 the lock, 16 a number that changes with every event, 24 whether it is
+/// closed, 32 how many threads wait and were not woken yet, 40 the items.
+/// Those who receive have a lock of their own at 128, and at 144 items that are
+/// before all others, of which as many as it says at 136 are gone. When all are,
+/// they take the whole list from 40. So the two sides rarely meet.
+struct Channel<T> { at: i64, drop __unplug, copy __plug }
+
+fn channel<T>() -> Channel<T> {
+    let at = __alloc(192)
+    __memset(at, 0, 192)
+    __store(at, 1)
+    Channel { at: at }
+}
+fn __plug<T>(c: Channel<T>) -> Channel<T> {
+    __atomic_add(c.at, 1)
+    Channel { at: c.at }
+}
+fn __unplug<T>(mut c: Channel<T>) {
+    if __atomic_add(c.at, -1) != 1 { return }
+    // The first ones were taken out already, and must not be freed again.
+    let gone = __load::<i64>(c.at + 136)
+    var items = __read::<[T]>(c.at + 144)
+    __forget_first(mut items, gone)
+    let others = __read::<[T]>(c.at + 40)
+    __free(c.at, 192)
+}
+fn __forget_first<T>(mut items: [T], gone: i64) {
+    let left = len(items) - gone
+    __shift(items, __ptr(items), __cap(items), gone, __ptr(items), __cap(items), 0, left)
+    __set_len(items, left)
+}
+/// Adds a value to the line. False if the channel is closed.
+fn send<T>(c: Channel<T>, move item: T) -> bool {
+    __lock(c.at + 8)
+    if __load::<i64>(c.at + 24) != 0 {
+        __unlock(c.at + 8)
+        return false
+    }
+    push(mut __deref::<[T]>(c.at + 40), item)
+    __store(c.at + 16, __load::<i64>(c.at + 16) + 1)
+    let waiting = __load::<i64>(c.at + 32)
+    if waiting > 0 { __store(c.at + 32, waiting - 1) }
+    __unlock(c.at + 8)
+    if waiting > 0 { __wake(c.at + 16, 1) }
+    true
+}
+/// The next value, waiting for one if needed. None once the channel is closed
+/// and everything sent before has been received.
+fn receive<T>(c: Channel<T>) -> Option<T> {
+    __next(c, true)
+}
+/// The next value if there is one right now.
+fn try_receive<T>(c: Channel<T>) -> Option<T> {
+    __next(c, false)
+}
+fn __next<T>(c: Channel<T>, patient: bool) -> Option<T> {
+    var looked = false
+    while true {
+        __lock(c.at + 128)
+        var gone = __load::<i64>(c.at + 136)
+        if gone == len(__deref::<[T]>(c.at + 144)) {
+            __set_len(__deref::<[T]>(c.at + 144), 0)
+            gone = 0
+            __store(c.at + 136, 0)
+            __lock(c.at + 8)
+            if len(__deref::<[T]>(c.at + 40)) > 0 {
+                for k in 0..3 {
+                    let (p, q) = (c.at + 40 + k * 8, c.at + 144 + k * 8)
+                    let (x, y) = (__load::<i64>(p), __load::<i64>(q))
+                    __store(p, y)
+                    __store(q, x)
+                }
+                __unlock(c.at + 8)
+            }
+        }
+        if gone < len(__deref::<[T]>(c.at + 144)) {
+            let item = __take(mut __deref::<[T]>(c.at + 144), gone)
+            __store(c.at + 136, gone + 1)
+            __unlock(c.at + 128)
+            return Some(item)
+        }
+        // Nothing is there, and both are locked.
+        __unlock(c.at + 128)
+        if !patient || __load::<i64>(c.at + 24) != 0 {
+            __unlock(c.at + 8)
+            return None
+        }
+        let event = __load::<i64>(c.at + 16)
+        if !looked {
+            // The next one often comes sooner than falling asleep takes.
+            __unlock(c.at + 8)
+            for _ in 0..100 {
+                if __atomic_load(c.at + 16) != event { break }
+                __idle()
+            }
+            looked = true
+            continue
+        }
+        looked = false
+        __store(c.at + 32, __load::<i64>(c.at + 32) + 1)
+        __unlock(c.at + 8)
+        // Only the low half is compared, which is enough to notice a change.
+        __wait(c.at + 16, event & 0xFFFFFFFF)
+    }
+    None
+}
+/// Nothing more can be sent; everyone waiting is told.
+fn close<T>(c: Channel<T>) {
+    __lock(c.at + 8)
+    __store(c.at + 24, 1)
+    __store(c.at + 32, 0)
+    __store(c.at + 16, __load::<i64>(c.at + 16) + 1)
+    __unlock(c.at + 8)
+    __wake(c.at + 16, 2147483647)
+}
+
+// ---- many items at once ----
+
+/// How many CPU cores this program may use.
+fn cores() -> i64 { __cores() }
+/// What this computer is worth for work on several cores: 10 points for each core that
+/// can sort at full speed while all others do too. Measured once, in about 0.3 ms, or
+/// what the environment says in CLAUDIUM_CPU_SCORE.
+fn cpu_score() -> i64 { __cpu_score() }
+/// Calls work(from, to) for pieces that make up 0..n, on all cores, and
+/// returns when all are done.
+fn __pieces(n: i64, work: fn(i64, i64)) {
+    let threads = cores()
+    // Several pieces per core, because some may take longer than others.
+    let size = max(n / (threads * 8), 1)
+    let plan: [i64; 4] = [0, n, size, __addr(work)]
+    let at = __addr(plan)
+    var helpers: [Thread<()>] = []
+    for i in 1..min(threads, (n + size - 1) / size) { push(mut helpers, spawn(fn() { __piece(at) })) }
+    __piece(at)
+    while true {
+        match move pop(mut helpers) {
+            Some(t) => wait(t)
+            None => break
+        }
+    }
+}
+fn __piece(at: i64) {
+    let n = __load::<i64>(at + 8)
+    let size = __load::<i64>(at + 16)
+    while true {
+        let from = __atomic_add(at, size)
+        if from >= n { return }
+        __deref::<fn(i64, i64)>(__load::<i64>(at + 24))(from, min(from + size, n))
+    }
+}
+/// The results of `work` for every item, in the same order. Runs on all cores.
+fn par_map<T, R>(xs: [T], work: par fn(T) -> R) -> [R] {
+    let n = len(xs)
+    var out: [R] = []
+    if n > 0 { __grow(mut out, n) }
+    __pieces(n, fn(from, to) {
+        for i in from..to { __init(mut out, i, work(__at(xs, i))) }
+    })
+    __set_len(out, n)
+    out
+}
+/// Lets `work` change every item. Runs on all cores.
+fn par_each<T>(mut xs: [T], work: par fn(mut T)) {
+    __pieces(len(xs), fn(from, to) {
+        for i in from..to { work(mut __at(xs, i)) }
+    })
+}
+/// Like `sort_by`, on several cores if the list is long enough for this computer.
+fn par_sort_by<T>(mut xs: [T], less: par fn(T, T) -> bool) {
+    let n = len(xs)
+    // Comparing can be anything; a text is a fair guess.
+    let several = __several(n, 8) && __crew_sort::<T>(__ptr(xs), n, 0, less, fn(p, n, room) { __quick_in::<T>(p, n, room, less) }, fn(code, arg, _) {
+        __launch(code, arg)
+        0
+    })
+    if !several { sort_by(mut xs, less) }
+}

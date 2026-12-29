@@ -1,0 +1,147 @@
+//> ok
+//skip wasm
+// "std/http2": the examples of RFC 7541, a client and a server, and what must be refused.
+import "std/crypto"
+import "std/http"
+import "std/http2"
+import "std/io"
+import "std/net"
+import "std/tasks"
+import "std/text"
+import "std/thread"
+
+fn check(ok: bool, what: str) { if !ok { panic(what) } }
+fn table(most: i64) -> __Kept { __Kept { all: [], size: 0, most: most } }
+fn read(mut k: __Kept, code: str) -> str {
+    match __read_headers(mut k, unwrap(from_hex(code))) {
+        Ok(all) => { var out = ""; for h in all { push_str(mut out, "{h.0}: {h.1}\n") }; out }
+        Err(e) => "! {e}"
+    }
+}
+fn page(r: Request) -> Response {
+    if r.path == "/big" { return response(200, "text/plain", repeat("0123456789", unwrap(parse_int(r.query)))) }
+    if r.path == "/none" { return Response { status: 204, headers: [("Connection", "close")], body: "" } }
+    if r.path == "/bad" { return Response { status: 200, headers: [("X", "a\r\nb: c")], body: "" } }
+    if r.path == "/zip" { return zipped(r, response(200, "text/plain", repeat("a", 1000))) }
+    response(200, "text/plain", "{r.method} {r.path} {r.query} {len(r.body)} {unwrap_or(header(r.headers, "Host"), "")} {unwrap_or(header(r.headers, "x-mine"), "")}")
+}
+fn ask(method: str, path: str, query: str, body: str) -> Request {
+    Request { method: copy(method), path: copy(path), query: copy(query), headers: [("X-Mine", "yes")], body: copy(body) }
+}
+/// What the server sends back for exactly these bytes, and what it says itself.
+fn raw(sent: str) -> (str, Result<i64, str>) {
+    let l = unwrap(listen("127.0.0.1", 0))
+    let port = port_of(l)
+    let t = spawn(fn() {
+        var (c, _) = unwrap(accept(l))
+        wait_at_most(mut c, 5.0)
+        serve_http(mut c, 1000, page)
+    })
+    var s = unwrap(connect("127.0.0.1", port, 10.0))
+    _ = write_text(mut s, sent)
+    end_writing(mut s)
+    var back = ""
+    while read_some(mut s, 65536) is Ok(p) && len(p) > 0 { push_str(mut back, p) }
+    (back, wait(t))
+}
+fn frame(kind: i64, flags: i64, id: i64, text: str) -> str {
+    var out = ""
+    __put_frame(mut out, kind, flags, id, text)
+    out
+}
+fn block(headers: [(str, str)]) -> str {
+    var out = ""
+    for h in headers { __put_header(mut out, h.0, h.1) }
+    out
+}
+fn main() {
+    // RFC 7541, C.4 and C.6: with a table, with Huffman codes, and with one that is too small.
+    let first = ":method: GET\n:scheme: http\n:path: /\n:authority: www.example.com\n"
+    var k = table(4096)
+    check(read(mut k, "828684418cf1e3c2e5f23a6ba0ab90f4ff") == first && k.size == 57, "C.4.1")
+    check(read(mut k, "828684be5886a8eb10649cbf") == "{first}cache-control: no-cache\n" && k.size == 110, "C.4.2")
+    check(read(mut k, "828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf") == ":method: GET\n:scheme: https\n:path: /index.html\n:authority: www.example.com\ncustom-key: custom-value\n" && k.size == 164, "C.4.3")
+    var k = table(256)
+    let rest = "cache-control: private\ndate: Mon, 21 Oct 2013 20:13:21 GMT\nlocation: https://www.example.com\n"
+    check(read(mut k, "488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3") == ":status: 302\n{rest}" && k.size == 222, "C.6.1")
+    check(read(mut k, "4883640effc1c0bf") == ":status: 307\n{rest}" && k.size == 222, "C.6.2")
+    check(has(read(mut k, "88c16196d07abe941054d444a8200595040b8166e084a62d1bffc05a839bd9ab77ad94e7821dd7f2e6c7b335dfdfcd5b3960d5af27087f3672c1ab270fb5291f9587316065c003ed4ee5b1063d5007"), "set-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1\n") && k.size == 215, "C.6.3")
+    for bad in ["80", "be", "ffffffffff0f", "7f", "0084ffffffff0161", "0081000161", "00821fff0161", "3fe21f", "8220", "0085"] {
+        var k = table(4096)
+        check(starts_with(read(mut k, bad), "! "), bad)
+    }
+    // Every byte there and back.
+    var bytes = ""
+    for i in 0..256 { push_byte(mut bytes, i as u8) }
+    check(__unpacked(__packed(bytes), 256) == Some(copy(bytes)) && __unpacked(__packed(bytes), 255) is None, "codes")
+    for n in [0, 14, 15, 16, 127, 128, 142, 143, 2000, 30000] {
+        let h = (repeat("n", max(n, 1)), repeat("\x01", n))
+        check(__read_headers(mut k, block([copy(h)])) == Ok([copy(h)]), "{n} long")
+    }
+
+    let l = unwrap(listen("127.0.0.1", 0))
+    let port = port_of(l)
+    let server = spawn(fn() {
+        for _ in 0..2 {
+            var (c, _) = unwrap(accept(l))
+            wait_at_most(mut c, 10.0)
+            _ = serve_http(mut c, 3000000, page)
+        }
+    })
+    let name = "127.0.0.1:{port}"
+    var c = http2_over(unwrap(connect("127.0.0.1", port, 10.0)), name)
+    var many: [Request] = []
+    for i in 0..250 { push(mut many, ask("GET", "/big", "{i}", "")) }
+    for i, a in send_requests(mut c, many) { check(a is Ok(r) && r.status == 200 && r.body == repeat("0123456789", i), "answer {i}") }
+    // Both directions full at the same time, and more than allowed.
+    let up = repeat("abc", 1000000)
+    let a = send_requests(mut c, [ask("POST", "/up", "a=b", up), ask("GET", "/big", "1000000", ""), ask("PUT", "/up", "", up), ask("POST", "/up", "", "{up}!"), ask("HEAD", "/big", "5", ""), ask("GET", "/none", "", ""), ask("GET", "/bad", "", ""), ask("G T", "/", "", ""), ask("GET", "/last", "", "")])
+    let bodies = ["POST /up a=b 3000000 {name} yes", repeat("0123456789", 1000000), "PUT /up  3000000 {name} yes", "the body is too long\n", "", "", "Internal Server Error\n", "", "GET /last  0 {name} yes"]
+    for i, status in [200, 200, 200, 413, 200, 204, 500, 0, 200] {
+        check(if a[i] is Ok(r) { r.status == status && r.body == bodies[i] } else { status == 0 }, "mixed {i}: {if a[i] is Err(why) { copy(why) } else { "" }}")
+    }
+    drop(c)
+    // The same port for HTTP/1.1.
+    check(unwrap(fetch("http://{name}/old", 5.0)).body == "GET /old  0 {name} ", "HTTP/1.1")
+    wait(server)
+
+    let get = [(":method", "GET"), (":scheme", "http"), (":path", "/a"), (":authority", "x")]
+    let hello = "{__WORD}{frame(4, 0, 0, "")}"
+    let (back, count) = raw("{hello}{frame(1, 5, 1, block(get))}{frame(6, 0, 0, "12345678")}")
+    check(count == Ok(1) && has(back, "GET /a  0 x ") && has(back, frame(6, 1, 0, "12345678")) && has(back, frame(4, 1, 0, "")), "by hand")
+    // What ends the connection, and with which code.
+    let ends: [(str, i64)] = [
+        (frame(0, 0, 1, "x"), 1), (frame(1, 5, 2, block(get)), 1), (frame(3, 0, 1, "\0\0\0\0"), 1), (frame(4, 0, 0, "12345"), 6), (frame(6, 0, 0, "1"), 6), (frame(8, 0, 0, "\x7F\xFF\xFF\xFF"), 3),
+        (frame(5, 4, 1, "\0\0\0\x02"), 1), (frame(9, 4, 1, ""), 1), ("{frame(1, 1, 1, "")}{frame(6, 0, 0, "12345678")}", 1), (frame(1, 5, 1, "\x80"), 9), (frame(0, 0, 1, repeat("x", 16385)), 6),
+        (repeat(frame(6, 0, 0, "12345678"), 1100), 11), ("{frame(1, 1, 1, "")}{repeat(frame(9, 0, 1, ""), 1100)}", 11),
+    ]
+    for i, e in ends {
+        let (back, count) = raw("{hello}{e.0}")
+        let at = unwrap_or(find(back, "\0\0\x08\x07\0\0\0\0\0"), -100)
+        check(count is Err(_) && at >= 0 && __four_at(back, at + 13) == e.1, "end {i}")
+    }
+    // Only one request is refused.
+    let refused = [[("Abc", "d")], [("connection", "close")], [("te", "gzip")], [(":path", "/b")], [("a", "b\nc")], [("a", " b")], [("host", "y")], [("content-length", "1")], [("transfer-encoding", "chunked")], [(":x", "y")]]
+    for i, more in refused {
+        var all = copy(get)
+        extend(mut all, more)
+        let (back, _) = raw("{hello}{frame(1, 5, 1, block(all))}{frame(1, 5, 3, block(get))}")
+        check(has(back, frame(3, 0, 1, "\0\0\0\x01")) && has(back, "GET /a  0 x "), "refused {i}")
+    }
+    // Two tasks of one thread, which both write more than the system keeps for them.
+    run_tasks(fn() {
+        let l = unwrap(listen("127.0.0.1", 0))
+        let port = port_of(l)
+        start(fn() {
+            var c = http2_over(unwrap(connect("127.0.0.1", port, 10.0)), "x")
+            let big = repeat("0123456789", 600000)
+            for i, a in send_requests(mut c, [ask("POST", "/", "", big), ask("PUT", "/", "", big), ask("POST", "/", "", big)]) {
+                check(if a is Ok(r) { r.body == big } else { false }, "task {i}: {if a is Err(why) { copy(why) } else { "" }}")
+            }
+        })
+        var (c, _) = unwrap(accept(l))
+        wait_at_most(mut c, 10.0)
+        _ = serve_http(mut c, 6000000, fn(r: Request) { response(200, "text/plain", copy(r.body)) })
+    })
+    print("ok")
+}

@@ -1,0 +1,52 @@
+# Every test on every change, and once a week far more random programs.
+name: tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 0"
+permissions:
+  contents: read
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: compiler, tools and Linux
+            packages: openssl python gdb git iproute2 util-linux qemu-system-x86
+            run: cargo test --profile quick --bins --test cli && cargo test --profile quick --test programs -- --skip on_
+          - name: ARM64
+            packages: qemu-user-static aarch64-linux-gnu-glibc
+            run: cargo test --profile quick --test programs on_arm64
+          - name: macOS, with a stand-in for its library
+            packages: zig qemu-user-static
+            run: cargo test --profile quick --test programs on_macos
+          - name: Windows and WebAssembly
+            packages: wine nodejs
+            run: wineboot --init && cargo test --profile quick --test programs -- on_windows on_wasm
+          - name: random programs
+            packages: ""
+            run: cargo test --profile quick --test fuzz --test twins
+            many: true
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # The compiler writes for the newest LLVM, which Ubuntu does not have.
+    container:
+      image: archlinux:latest
+      # Some tests make a network of their own.
+      options: --privileged
+    env:
+      # A test that cannot run is a failure here.
+      CLAUDIUM_ALL: 1
+      # The home folder belongs to somebody else, which Wine does not accept.
+      WINEPREFIX: /root/wine
+      WINEDEBUG: -all
+      CLAUDIUM_FUZZ: ${{ matrix.many && (github.event_name == 'schedule' && '3000' || '400') || '' }}
+      CLAUDIUM_SEED: ${{ matrix.many && github.run_number || '' }}000
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel rust clang lld llvm ${{ matrix.packages }}
+      - uses: actions/checkout@v7
+      - run: ${{ matrix.run }}

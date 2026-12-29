@@ -1,0 +1,177 @@
+// A map that keeps its keys in order. Keys are numbers or strings.
+//
+// The entries sit in blocks, themselves in a list in order. For each block there is a key
+// in `starts` that is not above any of its keys, and above all keys of the block before.
+// Finding an entry searches these, then the block. Adding moves entries of a block, and
+// blocks when one is split; blocks have up to 128 entries, and more the longer the list is,
+// to balance the two.
+
+struct __Block<K, V> { keys: [K], vals: [V] }
+struct Sorted<K, V> { starts: [K], blocks: [__Block<K, V>], count: i64 }
+
+fn new_sorted<K: Ordered, V>() -> Sorted<K, V> {
+    Sorted { starts: [], blocks: [], count: 0 }
+}
+fn __show_Sorted<K, V>(mut to: str, m: Sorted<K, V>) {
+    push_str(mut to, "\{")
+    var first = true
+    for block in m.blocks {
+        for i in 0..len(block.keys) {
+            if !first { push_str(mut to, ", ") }
+            first = false
+            __show(mut to, block.keys[i])
+            push_str(mut to, ": ")
+            __show(mut to, block.vals[i])
+        }
+    }
+    push_str(mut to, "}")
+}
+/// The same entries.
+fn ==<K: Ordered, V: Equal>(a: Sorted<K, V>, b: Sorted<K, V>) -> bool {
+    if a.count != b.count { return false }
+    // Their blocks may have been split at different places.
+    var (c, j) = (0, 0)
+    for block in a.blocks {
+        for i in 0..len(block.keys) {
+            if j == len(b.blocks[c].keys) {
+                c += 1
+                j = 0
+            }
+            if block.keys[i] != b.blocks[c].keys[j] || block.vals[i] != b.blocks[c].vals[j] { return false }
+            j += 1
+        }
+    }
+    true
+}
+/// How many keys are smaller, or with `same` also those that are equal. The CPU cannot
+/// guess how comparing ends, so nothing here depends on guessing. While it waits for one
+/// key, it already fetches both that may be next.
+fn __smaller<K>(keys: [K], key: K, same: bool) -> i64 {
+    var (low, n) = (0, len(keys))
+    while n > 0 {
+        let half = (n + 1) >> 1
+        let k = low + half - 1
+        n -= half
+        if __optimized() {
+            __prefetch(__ptr(keys) + (low + (n >> 1)) * __size(keys))
+            __prefetch(__ptr(keys) + (k + ((n + 1) >> 1)) * __size(keys))
+        }
+        low += __if(if same { !(key < __at(keys, k)) } else { __at(keys, k) < key }, half)
+    }
+    low
+}
+/// The block in which this key is or belongs.
+fn __block_of<K, V>(m: Sorted<K, V>, key: K) -> i64 {
+    max(__smaller(m.starts, key, true) - 1, 0)
+}
+/// Block and position of the first key that is not smaller.
+fn __spot<K, V>(m: Sorted<K, V>, key: K) -> (i64, i64) {
+    if len(m.blocks) == 0 { return (0, 0) }
+    let b = __block_of(m, key)
+    let i = __smaller(m.blocks[b].keys, key, false)
+    if i == len(m.blocks[b].keys) { (b + 1, 0) } else { (b, i) }
+}
+/// Takes away the items from `cut` on, into a list with room for `room`.
+fn __cut_off<T>(mut xs: [T], cut: i64, room: i64) -> [T] {
+    var out: [T] = []
+    let n = len(xs) - cut
+    reserve(mut out, max(n, room))
+    __memcpy(__ptr(out), __ptr(xs) + cut * __size(xs), n * __size(xs))
+    __set_len(out, n)
+    __set_len(xs, cut)
+    out
+}
+/// Sets the value of a key; gives the old one if there was one.
+fn put<K: Ordered, V>(mut m: Sorted<K, V>, move key: K, move value: V) -> Option<V> {
+    if len(m.blocks) == 0 {
+        push(mut m.starts, copy(key))
+        push(mut m.blocks, __Block { keys: [], vals: [] })
+    }
+    // Adding in order is common and needs no search.
+    let last = len(m.blocks) - 1
+    var b = if m.starts[last] < key { last } else { __block_of(m, key) }
+    let n = len(m.blocks[b].keys)
+    var i = if b == last && n > 0 && m.blocks[b].keys[n - 1] < key { n } else { __smaller(m.blocks[b].keys, key, false) }
+    if i < n && __at(m.blocks[b].keys, i) == key {
+        return Some(replace(mut m.blocks[b].vals[i], value))
+    }
+    m.count += 1
+    if b == 0 && i == 0 { m.starts[0] = copy(key) }
+    let most = max(128, len(m.blocks) / 32)
+    if n >= most {
+        // Adding in order is common; it then leaves full blocks behind.
+        let cut = if b == len(m.blocks) - 1 && i == n { n } else { n / 2 }
+        let half: __Block<K, V> = __Block { keys: __cut_off(mut m.blocks[b].keys, cut, most), vals: __cut_off(mut m.blocks[b].vals, cut, most) }
+        insert(mut m.starts, b + 1, if cut < n { copy(half.keys[0]) } else { copy(key) })
+        insert(mut m.blocks, b + 1, half)
+        if i > cut || cut == n {
+            b += 1
+            i -= cut
+        }
+    }
+    insert(mut m.blocks[b].keys, i, key)
+    insert(mut m.blocks[b].vals, i, value)
+    None
+}
+/// A copy of the value, if the key is there.
+fn look<K: Ordered, V>(m: Sorted<K, V>, key: K) -> Option<V> {
+    let (b, i) = __spot(m, key)
+    if b == len(m.blocks) || m.blocks[b].keys[i] != key { return None }
+    Some(copy(m.blocks[b].vals[i]))
+}
+fn take_key<K: Ordered, V>(mut m: Sorted<K, V>, key: K) -> Option<V> {
+    let (b, i) = __spot(m, key)
+    if b == len(m.blocks) || m.blocks[b].keys[i] != key { return None }
+    _ = remove(mut m.blocks[b].keys, i)
+    let v = remove(mut m.blocks[b].vals, i)
+    if len(m.blocks[b].keys) == 0 {
+        _ = remove(mut m.blocks, b)
+        _ = remove(mut m.starts, b)
+    }
+    m.count -= 1
+    Some(v)
+}
+fn __pair<K, V>(m: Sorted<K, V>, b: i64, i: i64) -> Option<(K, V)> {
+    if b < 0 || b >= len(m.blocks) { return None }
+    Some((copy(m.blocks[b].keys[i]), copy(m.blocks[b].vals[i])))
+}
+/// The entry with the smallest key.
+fn lowest<K, V>(m: Sorted<K, V>) -> Option<(K, V)> {
+    __pair(m, 0, 0)
+}
+fn highest<K, V>(m: Sorted<K, V>) -> Option<(K, V)> {
+    if m.count == 0 { return None }
+    let b = len(m.blocks) - 1
+    __pair(m, b, len(m.blocks[b].keys) - 1)
+}
+/// The entry with this key, or else the next one.
+fn at_or_after<K: Ordered, V>(m: Sorted<K, V>, key: K) -> Option<(K, V)> {
+    let (b, i) = __spot(m, key)
+    __pair(m, b, i)
+}
+/// The last entry with a smaller key.
+fn before<K: Ordered, V>(m: Sorted<K, V>, key: K) -> Option<(K, V)> {
+    let (b, i) = __spot(m, key)
+    if i > 0 { return __pair(m, b, i - 1) }
+    if b == 0 { return None }
+    __pair(m, b - 1, len(m.blocks[b - 1].keys) - 1)
+}
+/// Calls `visit(key, value)` for every entry, in order.
+fn each<K, V>(m: Sorted<K, V>, visit: fn(K, V)) {
+    for b in m.blocks {
+        for i in 0..len(b.keys) { visit(b.keys[i], b.vals[i]) }
+    }
+}
+/// The same from the key `from` up to, but not including, `to`.
+fn each_between<K: Ordered, V>(m: Sorted<K, V>, from: K, to: K, visit: fn(K, V)) {
+    var (b, i) = __spot(m, from)
+    while b < len(m.blocks) {
+        while i < len(m.blocks[b].keys) {
+            if !(m.blocks[b].keys[i] < to) { return }
+            visit(m.blocks[b].keys[i], m.blocks[b].vals[i])
+            i += 1
+        }
+        b += 1
+        i = 0
+    }
+}

@@ -1,0 +1,152 @@
+// Many small measurements, the same in both languages; see run.sh.
+import "std/time"
+import "std/text"
+import "std/map"
+import "std/set"
+import "std/sorted"
+import "std/queue"
+import "std/math"
+import "std/unicode"
+import "std/io"
+fn measure(name: str, work: fn() -> i64) {
+    let only = args()
+    if len(only) > 0 && len(only[0]) > 0 && !has(name, only[0]) { return }
+    var best = 1.0e9
+    var spent = 0.0
+    var sum = 0
+    var runs = 0
+    while runs < 3 || spent < 0.12 && runs < 1000 {
+        let t = now()
+        sum = work()
+        let d = now() - t
+        best = min(best, d)
+        spent += d
+        runs += 1
+    }
+    print("{name}\t{best * 1.0e6:.2}\t{sum}")
+}
+fn next(mut x: u64) -> u64 {
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    x
+}
+struct P { a: i64, b: f64, name: str }
+struct Q { a: i64, b: i64, c: i64, d: i64 }
+enum Shape { Circle(f64), Square(f64), Rect(f64, f64), Empty }
+fn area(s: Shape) -> f64 { match s { Circle(r) => r * r * 3.0, Square(a) => a * a, Rect(a, b) => a * b, Empty => 0.0 } }
+interface Animal { fn weight(self) -> i64 }
+struct Cat { w: i64 }
+struct Dog { w: i64 }
+impl Animal for Cat { fn weight(self) -> i64 { self.w + 1 } }
+impl Animal for Dog { fn weight(self) -> i64 { self.w * 2 } }
+enum Tree { Leaf, Node(box Tree, i64, box Tree) }
+fn tree_add(mut t: Tree, v: i64) {
+    match mut t {
+        Leaf => {}
+        Node(l, x, r) => {
+            if v < x { tree_add(mut l, v) } else { tree_add(mut r, v) }
+            return
+        }
+    }
+    t = Node(Leaf, v, Leaf)
+}
+fn tree_sum(t: Tree) -> i64 { match t { Leaf => 0, Node(l, x, r) => tree_sum(l) + x + tree_sum(r) } }
+fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn gcd(a: i64, b: i64) -> i64 {
+    var (a, b) = (a, b)
+    while b != 0 { let t = a % b; a = b; b = t }
+    a
+}
+fn main() {
+    var x: u64 = 88172645463325252
+    var nums: [i64] = []
+    for _ in 0..100000 { push(mut nums, (next(mut x) >> 1) as i64) }
+    var small: [i64] = []
+    for v in nums { push(mut small, v % 1000) }
+    var fs: [f64] = []
+    for v in nums { push(mut fs, (v % 1000003) as f64 / 1000.0) }
+    var bytes = ""
+    for v in nums { push_byte(mut bytes, 'a' + (v % 26) as u8) }
+
+    // ---- lists ----
+    measure("list push 100k", fn() { var o: [i64] = []; for i in 0..100000 { push(mut o, i) }; len(o) })
+    measure("list push reserved 100k", fn() { var o: [i64] = []; reserve(mut o, 100000); for i in 0..100000 { push(mut o, i) }; len(o) })
+    measure("list push pop", fn() { var o: [i64] = []; var s = 0; for i in 0..100000 { push(mut o, i); if i % 3 == 0 { s += unwrap(pop(mut o)) } }; s + len(o) })
+    measure("list push struct 40k", fn() { var o: [Q] = []; for i in 0..40000 { push(mut o, Q { a: i, b: 1, c: 2, d: 3 }) }; len(o) })
+    measure("list copy 100k", fn() { let o = copy(nums); o[77] })
+    measure("list copy of strings", fn() { let w = words("the quick brown fox jumps over the lazy dog again and again and again"); var n = 0; for _ in 0..500 { n += len(copy(w)) }; n })
+    measure("list sum ints", fn() { sum(nums) })
+    measure("list loop sum", fn() { var s = 0; for v in nums { s += v }; s })
+    measure("list index sum", fn() { var s = 0; for i in 0..len(nums) { s += nums[i] }; s })
+    measure("list loop filter", fn() { var s = 0; for v in nums { if v & 1 == 0 { s += v } }; s })
+    measure("list max", fn() { var m = 0; for v in nums { m = max(m, v) }; m })
+    measure("list index_of last", fn() { unwrap(index_of(nums, nums[99999])) })
+    measure("list contains bytes", fn() { if has(bytes, "#") { 1 } else { 0 } })
+    measure("list reverse 100k", fn() { var o = copy(nums); for _ in 0..10 { reverse(mut o) }; o[0] })
+    measure("list insert front 3k", fn() { var o: [i64] = []; for i in 0..3000 { insert(mut o, 0, i) }; o[0] })
+    measure("list remove front 3k", fn() { var o = copy(nums[..3000]); var s = 0; while len(o) > 0 { s ^= remove(mut o, 0) }; s })
+    measure("list extend", fn() { var o: [i64] = []; for i in 0..1000 { extend(mut o, nums[i..i + 100]) }; len(o) })
+    measure("list equal", fn() { let o = copy(nums); var n = 0; for _ in 0..10 { if o == nums { n += 1 } }; n })
+    measure("list new filled", fn() { var n = 0; for i in 0..100 { let o = list(10000, i); n += o[5] }; n })
+    measure("list of lists", fn() { var o: [[i64]] = []; for i in 0..1000 { push(mut o, list(100, i)) }; var s = 0; for r in o { for v in r { s += v } }; s })
+    measure("list window max", fn() { var m = 0; for i in 1..len(nums) - 1 { m = max(m, nums[i - 1] / 2 + nums[i] / 4 + nums[i + 1] / 8) }; m })
+    measure("list prefix sums", fn() { var o = copy(small); for i in 1..len(o) { o[i] += o[i - 1] }; o[99999] })
+    measure("list binary search", fn() { let o = list(0, 0); var lo2 = 0; var s = 0; for q in 0..20000 { let want = q * 5; var (lo, hi) = (0, 100000); while lo < hi { let m = (lo + hi) / 2; if small[m] + m * 1000 < want { lo = m + 1 } else { hi = m } }; s += lo }; s + lo2 + len(o) })
+    measure("list histogram", fn() { var h = list(1000, 0); for v in small { h[v] += 1 }; h[7] })
+    measure("list sort 1000 small ones", fn() { var s = 0; for i in 0..1000 { var o = copy(nums[i * 20..i * 20 + 20]); sort(mut o); s ^= o[3] }; s })
+    measure("list sort_by struct", fn() { var o: [Q] = []; for v in nums[..20000] { push(mut o, Q { a: v, b: 1, c: 2, d: 3 }) }; sort_by(mut o, fn(p, q) { p.a < q.a }); o[100].a })
+    measure("list sort strings", fn() { var o: [str] = []; for v in nums[..10000] { push(mut o, "{v}") }; sort(mut o); len(o[5]) })
+    measure("list dot f64", fn() { dot(fs, fs) as i64 })
+    measure("list f64 scale", fn() { var o = copy(fs); for k in 0..10 { for mut v in o { v = v * 1.0001 + 0.5 } }; o[9] as i64 })
+    measure("list clear and refill", fn() { var o: [i64] = []; for _ in 0..100 { clear(mut o); for i in 0..1000 { push(mut o, i) } }; len(o) })
+    measure("matrix 2d index", fn() { var g = list(200, list(200, 1)); for r in 1..199 { for c in 1..199 { g[r][c] = g[r - 1][c] + g[r][c - 1] & 0xffff } }; g[198][198] })
+
+    // ---- maps ----
+    measure("map int insert 100k", fn() { var m: Map<i64, i64> = new_map(); for v in nums { set(mut m, v, 1) }; len(m.keys) })
+    var big: Map<i64, i64> = new_map()
+    for i, v in nums { set(mut big, v, i) }
+    measure("map int get hit", fn() { var s = 0; for v in nums { if get(big, v) is Some(i) { s += i } }; s })
+    measure("map int get miss", fn() { var s = 0; for v in nums { if has_key(big, v + 1) { s += 1 } }; s })
+    measure("map int count", fn() { var m: Map<i64, i64> = new_map(); for v in small { let at = entry(mut m, v, 0); m.vals[at] += 1 }; len(m.keys) })
+    measure("map int delete", fn() { var m = copy(big); var s = 0; for v in nums[..50000] { if delete(mut m, v) is Some(i) { s += i } }; s })
+    measure("map iterate", fn() { var s = 0; for v in big.vals { s += v }; s })
+    var keys: [str] = []
+    for v in nums[..20000] { push(mut keys, "key/{v % 100000}") }
+    var bs: Map<str, i64> = new_map()
+    for k in keys { set(mut bs, copy(k), 1) }
+    measure("map str insert", fn() { var m: Map<str, i64> = new_map(); for k in keys { set(mut m, copy(k), 1) }; len(m.keys) })
+    measure("map str get", fn() { var s = 0; for k in keys { s += get_or(bs, k, 0) }; s })
+    measure("set add 100k", fn() { var m: Set<i64> = new_set(); for v in small { _ = add(mut m, v) }; len(m.items) })
+    measure("sorted insert 100k", fn() { var m: Sorted<i64, i64> = new_sorted(); for v in nums { _ = put(mut m, v, 1) }; m.count })
+    var so: Sorted<i64, i64> = new_sorted()
+    for i, v in nums { _ = put(mut so, v, i) }
+    measure("sorted get", fn() { var s = 0; for v in nums { if look(so, v) is Some(i) { s += i } }; s })
+    measure("sorted iterate", fn() { var s = 0; each(so, fn(k, v) { s += k ^ v }); s })
+    measure("sorted next after", fn() { var s = 0; for v in nums[..20000] { if at_or_after(so, v + 1) is Some(p) { s ^= p.0 } }; s })
+    measure("sorted insert ascending", fn() { var m: Sorted<i64, i64> = new_sorted(); for i in 0..100000 { _ = put(mut m, i, 1) }; m.count })
+    measure("sorted delete", fn() { var m = copy(so); var s = 0; for v in nums[..50000] { if take_key(mut m, v) is Some(i) { s += i } }; s })
+    measure("sorted copy", fn() { let m = copy(so); m.count })
+    measure("sorted str insert", fn() { var m: Sorted<str, i64> = new_sorted(); for k in keys { _ = put(mut m, copy(k), 1) }; m.count })
+    measure("queue in out", fn() { var q: Queue<i64> = new_queue(); var s = 0; for i in 0..100000 { enqueue(mut q, i); if i > 50 { s += unwrap(dequeue(mut q)) } }; s })
+    measure("heap push pop", fn() { var h = new_heap(fn(a: i64, b: i64) { a < b }); for v in nums[..50000] { heap_push(mut h, v) }; var s = 0; while heap_pop(mut h) is Some(v) { s = s * 3 ^ v }; s })
+
+    // ---- control ----
+    measure("fib 27", fn() { fib(len(nums) / 3700) })
+    measure("gcd", fn() { var s = 0; for i in 1..50000 { s += gcd(nums[i], nums[i - 1]) }; s })
+    measure("collatz", fn() { var s = 0; for i in 1..10000 { var n = i; while n != 1 { n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }; s += 1 } }; s })
+    measure("div by constant", fn() { var s = 0; for v in nums { s += v / 7 + v % 10 }; s })
+    measure("div by variable", fn() { var s = 0; for v in small { s += 1000000007 / (v + 1) }; s })
+    var shapes: [Shape] = []
+    for v in small { push(mut shapes, match v % 4 { 0 => Circle(v as f64), 1 => Square(2.0), 2 => Rect(1.0, v as f64), _ => Empty }) }
+    measure("enum match", fn() { var s = 0.0; for p in shapes { s += area(p) }; s as i64 })
+    var zoo: [any Animal] = []
+    for v in small { if v % 2 == 0 { push(mut zoo, Cat { w: v }) } else { push(mut zoo, Dog { w: v }) } }
+    measure("interface calls", fn() { var s = 0; for a in zoo { s += a.weight() }; s })
+    measure("tree insert", fn() { var t = Leaf; for v in nums[..10000] { tree_add(mut t, v) }; tree_sum(t) })
+    measure("alloc small", fn() { var s = 0; for i in 0..100000 { let o = [i, i + 1]; s += o[i & 1] }; s })
+    measure("alloc mixed", fn() { var k: [[u8]] = []; for i in 0..1000 { push(mut k, []) }; for v in nums { k[v % 1000] = list(v % 500 + 1, 1 as u8) }; var s = 0; for o in k { s += len(o) }; s })
+    measure("closure calls", fn() { let f = fn(v: i64) { v * 3 + 1 }; var s = 0; for v in nums { s ^= f(v) }; s })
+    measure("struct copies", fn() { var o: [P] = []; for i in 0..5000 { push(mut o, P { a: i, b: 1.0, name: "name" }) }; let c = copy(o); c[4999].a })
+    measure("bits popcount", fn() { var s = 0; for v in nums { var n = v as u64; n = n - (n >> 1 & 0x5555555555555555); n = (n & 0x3333333333333333) + (n >> 2 & 0x3333333333333333); n = n + (n >> 4) & 0x0f0f0f0f0f0f0f0f; s += (n * 0x0101010101010101 >> 56) as i64 }; s })
+}

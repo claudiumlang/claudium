@@ -1,0 +1,70 @@
+//> ok
+// Counting and checking UTF-8 many bytes at a time gives what one character at a time gives.
+import "std/unicode"
+import "std/random"
+import "std/text"
+
+fn check(ok: bool, what: str) { if !ok { panic(what) } }
+/// Straight from the definition: how long the character at `i` is, 0 if it is wrong.
+fn size_at(s: str, i: i64) -> i64 {
+    let a = s[i]
+    if a < 0x80 { return 1 }
+    let n = if a >= 0xC2 && a < 0xE0 { 2 } else if a >= 0xE0 && a < 0xF0 { 3 } else if a >= 0xF0 && a < 0xF5 { 4 } else { return 0 }
+    if i + n > len(s) { return 0 }
+    for k in 1..n { if s[i + k] < 0x80 || s[i + k] > 0xBF { return 0 } }
+    let b = s[i + 1]
+    if a == 0xE0 && b < 0xA0 || a == 0xED && b > 0x9F || a == 0xF0 && b < 0x90 || a == 0xF4 && b > 0x8F { return 0 }
+    n
+}
+fn compare(s: str) {
+    var (i, n, valid) = (0, 0, true)
+    var want: [i64] = []
+    while i < len(s) {
+        let k = size_at(s, i)
+        if k == 0 { valid = false }
+        var c = if k == 0 { 0xFFFD } else if k == 1 { s[i] as i64 } else { s[i] as i64 & 0x7F >> k }
+        for j in 1..k { c = c << 6 | s[i + j] as i64 & 63 }
+        push(mut want, c)
+        i += max(k, 1)
+        n += 1
+    }
+    check(is_utf8(s) == valid, "valid")
+    check(char_count(s) == n, "count")
+    check(chars(s) == want, "chars")
+}
+fn main() {
+    var r = rng(7)
+    let kinds = [0x41, 0x7F, 0x80, 0x7FF, 0x800, 0x20AC, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x1F600, 0x10FFFF]
+    let wrong = [0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xE1, 0xED, 0xEF, 0xF0, 0xF1, 0xF4, 0xF5, 0xFF, 0x20]
+    for turn in 0..6000 {
+        var s = ""
+        let all = below(mut r, 160)
+        let plain = below(mut r, 3)
+        while len(s) < all { push_char(mut s, if below(mut r, 3) < plain { 0x61 } else { kinds[below(mut r, len(kinds))] }) }
+        compare(s)
+        // The same cut off anywhere, and with some bytes that do not belong.
+        compare(copy(s[..below(mut r, len(s) + 1)]))
+        var t = ""
+        for b in s { push_byte(mut t, if below(mut r, 40) == 0 { wrong[below(mut r, len(wrong))] as u8 } else { b }) }
+        compare(t)
+    }
+    // Long enough for the quick way to count, with few places that need a closer look.
+    let usual = [0x41, 0x7F, 0x80, 0xE9, 0x7FF, 0x1000, 0x4E00, 0x65E5, 0xCFFF, 0xE000, 0xFFFF]
+    let rare = [0x800, 0xD7FF, 0x1F600, 0x10FFFF]
+    for turn in 0..300 {
+        var s = ""
+        let all = 1000 + below(mut r, 5000)
+        let odd = [0, 300, 2000][turn % 3]
+        while len(s) < all {
+            push_char(mut s, usual[below(mut r, len(usual))])
+            if odd > 0 && below(mut r, odd) == 0 {
+                let how = below(mut r, 4)
+                if how == 0 { s += repeat("plain", below(mut r, 500)) }
+                if how == 1 { push_char(mut s, rare[below(mut r, len(rare))]) }
+                if how > 1 { for _ in 0..between(mut r, 1, 3) { push_byte(mut s, wrong[below(mut r, len(wrong))] as u8) } }
+            }
+        }
+        compare(s)
+    }
+    print("ok")
+}

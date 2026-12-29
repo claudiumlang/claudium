@@ -1,0 +1,17 @@
+// Builds and drops many small trees.
+struct Tree { kids: [Tree] }
+fn grow(depth: i64) -> Tree {
+    if depth == 0 { return Tree { kids: [] } }
+    Tree { kids: [grow(depth - 1), grow(depth - 1)] }
+}
+fn count(t: Tree) -> i64 {
+    var n = 1
+    for k in t.kids { n += count(k) }
+    n
+}
+fn main() {
+    let keep = grow(18)
+    var total = 0
+    for i in 0..400 { total += count(grow(12)) }
+    print("{total} {count(keep)}")
+}

@@ -1,0 +1,253 @@
+import "std/text"
+import "std/unicode"
+
+// What release builds do another way: lists written where they are only read, closures
+// that read lists, lists passed in registers, stores without a jump, panics put aside.
+struct Named { name: str, tags: [str] }
+struct Pair { a: i64, b: i64 }
+
+fn eaten(move s: str) -> i64 { len(s) }
+fn total(xs: [i64]) -> i64 { var s = 0; for x in xs { s += x }; s }
+fn halves(xs: [i64]) -> i64 {
+    if len(xs) < 3 { return total(xs) }
+    let m = len(xs) / 2
+    halves(xs[..m]) + halves(xs[m..])
+}
+fn joined(xs: [str], between: str) -> str {
+    var out = ""
+    for i, x in xs { if i > 0 { push_str(mut out, between) }; push_str(mut out, x) }
+    out
+}
+fn names(xs: [Named]) -> str {
+    var out = ""
+    for x in xs { push_str(mut out, "{x.name}:{joined(x.tags, "+")};") }
+    out
+}
+fn first(xs: [str]) -> str { copy(xs[0]) }
+fn early(n: i64) -> str {
+    for x in ["a{n}", "b{n}", if n > 5 { return "left" } else { "c{n}" }] {
+        if n == 3 && x == "b3" { return copy(x) }
+    }
+    "end"
+}
+// Passes its list on, and also needs the address of it.
+fn both(xs: [i64], p: Pair, deep: i64) -> i64 {
+    if deep == 0 { return len(copy(xs)) + p.a }
+    both(xs[1..], p, deep - 1) + xs[0] * p.b
+}
+fn lowest(mut d: [i32], n: i64) {
+    for k in 0..n { for i in 0..n { for j in 0..n {
+        let t = d[i * n + k] + d[k * n + j]
+        if t < d[i * n + j] { d[i * n + j] = t }
+    } } }
+}
+fn at_most(mut xs: [f64], most: f64) { for i in 0..len(xs) { if xs[i] > most { xs[i] = most } } }
+struct Grid { cells: [u8], w: i64 }
+fn raise_all(mut g: Grid, to: [u8]) {
+    for i in 0..len(g.cells) { if to[i] > g.cells[i] { g.cells[i] = to[i] } }
+}
+
+enum Kind { None, Text(str), Both(f64, i32) }
+fn show(xs: [Kind]) { for x in xs { write(" {x}") }; print("") }
+struct Big { a: [i64; 32], n: i64 }
+fn change(move b: Big, k: i64) -> Big { b.a[k & 31] += k; b.n += 1; b }
+fn other(move b: Big, move c: Big) -> Big { b.a[0] += c.a[1]; c.n = 9; b.n += c.n; b }
+fn count(b: Big) -> i64 { b.n }
+fn fold(xs: [i64], mut keep: Big) { for x in xs { keep = change(keep, x) } }
+
+struct Line { s: str }
+fn has_q(s: str) -> i64 { for c in chars(s) { if c == 'q' as i64 { return 1 } }; 0 }
+fn characters() {
+    var x: u64 = 99
+    for round in 0..300 {
+        var t = ""
+        for _ in 0..round % 40 {
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17
+            if x % 3 == 0 { push_byte(mut t, (x >> 9) as u8) } else { push_str(mut t, copy(["a", "é", "€", "😀"][(x >> 7) as i64 & 3])) }
+        }
+        let want = chars(t)
+        var got: [i64] = []
+        for c in chars(t) { if len(got) == 1000 { break }; push(mut got, c) }
+        assert(got == want)
+        var odd = 0
+        for c in chars(t) { if c % 2 == 0 { continue }; odd += c }
+        for c in want { if c % 2 != 0 { odd -= c } }
+        assert(odd == 0)
+        if len(t) > 3 { var n = 0; for c in chars(t[1..3]) { n += c }; assert(n == sum(chars(t[1..3]))) }
+    }
+}
+
+fn times(n: i64, act: fn(i64)) { for i in 0..n { act(i) } }
+
+// Loops over pieces of a text make no list; a list kept in a variable is one.
+fn pieces() {
+    for h in ["", " ", "\n\n", " a  b\tc\r\nd \n", "a\r\n\r\nb\r", "one,,two,", ",", "añ€,\xff, b"] {
+        var (got, want) = ("", "")
+        let w0 = words(h)
+        let l0 = lines(h)
+        let s0 = split(h, ",")
+        let c0 = chars(h)
+        for i, w in words(h) { push_str(mut got, "{i}{w}.") }
+        for i, w in w0 { push_str(mut want, "{i}{w}.") }
+        for i, l in lines(h) { if i == 1 { continue }; push_str(mut got, "{i}{l}.") }
+        for i, l in l0 { if i == 1 { continue }; push_str(mut want, "{i}{l}.") }
+        for i, p in split(h, ",") { if i == 2 { break }; push_str(mut got, "{i}{p}.") }
+        for i, p in s0 { if i == 2 { break }; push_str(mut want, "{i}{p}.") }
+        for i, c in chars(h) { push_str(mut got, "{i}{c}.") }
+        for i, c in c0 { push_str(mut want, "{i}{c}.") }
+        assert(got == want)
+    }
+    var shrinking = "p q r"
+    for w in words(shrinking) { write("{w} "); shrinking = "gone" }
+    for w in words(shrinking[1..]) { print(w) }
+}
+fn main() {
+    // ---- lists that live for one statement ----
+    for x in ["x{1 + 1}", "y"] { print(x) }
+    //> x2
+    //> y
+    print(joined(["a", "b{len("abc")}", "c"], ", "))
+    //> a, b3, c
+    print(names([Named { name: "n{7}", tags: ["t{1}", "u"] }, Named { name: "m", tags: [] }]))
+    //> n7:t1+u;m:;
+    print("{early(1)} {early(3)} {early(9)}")
+    //> end b3 left
+    print(first([first(["in{1}", "out"]), "z"]))
+    //> in1
+    print(["no{1}", "yes{2}"][len("a")])
+    //> yes2
+    var kept: [[str]] = []
+    for r in [["a{1}"], ["b{2}", "c{3}"]] { push(mut kept, copy(r)) }
+    print(kept)
+    //> [["a1"], ["b2", "c3"]]
+    // Each round has its own items.
+    var s = 0
+    for i in 0..4 { for d in [i, i * 10, -1] { s = s * 3 + d } }
+    print(s)
+    //> 10214
+    // Long ones and lists of lists of numbers.
+    print(total([1, 2, 3]) + halves([1, 2, 3, 4, 5, 6, 7]) + both([5, 6, 7, 8], Pair { a: 100, b: 2 }, 3))
+    //> 171
+
+    // Those with nothing to work out are in the program's data.
+    for k in 0..2 {
+        for p in [(1, "x"), (-2, "yy")] { write("{p.0}{p.1} ") }
+        for f in [1.5 as f32, -0.25] { write("{f} ") }
+        for t in [true, false] { write("{t} ") }
+        show([None, Text("tt"), Both(1.5, -3)])
+        print([["a", "b"], ["c"]][k])
+    }
+    //> 1x -2yy 1.5 -0.25 true false  None Text("tt") Both(1.5, -3)
+    //> ["a", "b"]
+    //> 1x -2yy 1.5 -0.25 true false  None Text("tt") Both(1.5, -3)
+    //> ["c"]
+    for t in ["k1", "k2"] { var o = copy(t); push_str(mut o, "!"); print(o) }
+    //> k1!
+    //> k2!
+
+    // ---- a variable that a call uses up ----
+    var b = Big { a: [1; 32], n: 0 }
+    for i in 0..5 { b = change(b, i) }
+    b = change(b, count(b))
+    b = other(b, b)
+    print("{b.n} {b.a[0]} {b.a[4]} {b.a[5]}")
+    //> 15 3 5 6
+    b = other(change(b, 3), b)
+    let old = b
+    b = change(b, 2)
+    print("{old.n} {b.n} {old.a[2]} {b.a[2]}")
+    //> 25 26 3 5
+    fold([1, 2, 3], mut b)
+    print("{b.n} {b.a[3]}")
+    //> 29 10
+
+    // ---- closures that read what others change ----
+    var numbers = [1, 2, 3, 4]
+    var seen: [u8] = [0, 0, 0, 0]
+    times(len(numbers), fn(i) { for k in 0..len(numbers) { if k == i { seen[k] = numbers[k] as u8 * 2 } } })
+    print(seen)
+    //> [2, 4, 6, 8]
+    let text = "word{5}"
+    let count: fn(u8) -> i64 = fn(c) { var n = 0; for x in text { if x == c { n += 1 } }; n }
+    print("{count('w')} {count('5')} {count('x')}")
+    //> 1 1 0
+    push(mut numbers, 5)
+    let add: fn() -> i64 = fn() { total(numbers) + halves(numbers) }
+    print(add())
+    //> 30
+
+    // ---- stores without a jump ----
+    var d: [i32] = [0, 5, 9, 5, 0, 2, 9, 2, 0]
+    lowest(mut d, 3)
+    print(d)
+    //> [0, 5, 7, 5, 0, 2, 7, 2, 0]
+    let nan = 0.0 / 0.0
+    var f = [1.5, 9.0, nan, -3.0]
+    at_most(mut f, 2.0)
+    print("{f[0]} {f[1]} {f[2] == f[2]} {f[3]}")
+    //> 1.5 2.0 false -3.0
+    var g = Grid { cells: [1, 200, 3], w: 3 }
+    raise_all(mut g, [2, 100, 255])
+    print(g.cells)
+    //> [2, 200, 255]
+    var e: [i32] = []
+    lowest(mut e, 0)
+    print(len(e))
+    //> 0
+
+    // ---- characters without a list of them ----
+    characters()
+    let l = Line { s: "hé{1}q" }
+    out: for a in chars(l.s) { for b in chars("h{2}é") { if a == b { print(a); continue out }; if a == 'q' as i64 { break out } } }
+    //> 104
+    //> 233
+    print("{has_q(l.s)} {has_q("")} {has_q("é")}")
+    //> 1 0 0
+
+    // ---- conditions kept as values ----
+    var (words, last) = (0, true)
+    for c in "two words\n and  three more " {
+        let space = c == ' ' || c == '\n'
+        if last && !space { words += 1 }
+        last = space
+    }
+    print(words)
+    //> 5
+    let least = 2.0
+    for v in [1.5, nan, 2.0] {
+        let (a, b) = (v < least || v == least, !(v < least) && v != 2.0)
+        write(" {a} {b}")
+    }
+    print("")
+    //>  true false false true true false
+
+    // ---- the text changes, or is given away, while its characters are gone through ----
+    var said = "aé€"
+    var seen = 0
+    for c in chars(said) { seen += c; push_str(mut said, "x") }
+    print("{seen} {said}")
+    //> 8694 aé€xxx
+    let given = "ño"
+    for c in chars(given) { if c > 200 { print(eaten(given)); break } }
+    //> 3
+
+    pieces()
+    //> p q r one
+
+    // ---- against the obvious way ----
+    var x: u64 = 7
+    for n in 1..40 {
+        var a: [i64] = []
+        for _ in 0..n { x ^= x << 13; x ^= x >> 7; x ^= x << 17; push(mut a, (x % 1000) as i64) }
+        var low = copy(a)
+        for i in 0..n { if low[i] > 500 { low[i] = 500 } }
+        for i in 0..n { assert(low[i] == min(a[i], 500)) }
+        assert(halves(a) == total(a))
+        var order = copy(a)
+        for i in 0..n { for j in i + 1..n { if order[j] < order[i] { swap(mut order, i, j) } } }
+        for i in 1..n { assert(order[i - 1] <= order[i]) }
+        assert(total(order) == total(a))
+    }
+    print("same")
+    //> same
+}

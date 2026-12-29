@@ -1,0 +1,146 @@
+//> ok
+//skip wasm
+// "std/http" with bodies that are never in memory whole.
+import "std/http"
+import "std/net"
+import "std/io"
+import "std/text"
+import "std/thread"
+
+fn check(ok: bool, what: str) { if !ok { panic(what) } }
+fn work(mut e: Exchange) -> Result<bool, str> {
+    let size = if e.request.query == "size" { Some(6) } else { None }
+    if e.request.path == "/sum" {
+        var (n, sum) = (0, 0)
+        while true {
+            let piece = read_piece(mut e)?
+            if len(piece) == 0 { break }
+            n += len(piece)
+            for c in piece { sum += c as i64 }
+        }
+        _ = start_answer(mut e, 200, [], None)?
+        _ = write_piece(mut e, "{n} {sum}")?
+        return Ok(true)
+    }
+    if e.request.path == "/count" {
+        _ = start_answer(mut e, 200, [("A", "b")], size)?
+        for p in ["ab", "", "cde", "f"] { _ = write_piece(mut e, p)? }
+        check(size is None || e.request.method == "HEAD" || write_piece(mut e, "g") is Err(_), "more than announced")
+        return Ok(true)
+    }
+    if e.request.path == "/big" {
+        _ = start_answer(mut e, 200, [], None)?
+        let piece = repeat("0123456789", 10000)
+        for _ in 0..200 { _ = write_piece(mut e, piece)? }
+        return Ok(true)
+    }
+    if e.request.path == "/zipped" {
+        _ = start_answer_zipped(mut e, 200, [("A", "b")])?
+        for i in 0..100 { _ = write_piece(mut e, "piece {i} of many, all alike\n")? }
+        return if e.request.query == "fails" { Err("no more") } else { Ok(true) }
+    }
+    if e.request.path == "/ignores" {
+        _ = start_answer(mut e, 200, [], Some(0))?
+        return Ok(true)
+    }
+    if e.request.path == "/short" {
+        _ = start_answer(mut e, 200, [], Some(9))?
+        _ = write_piece(mut e, "abc")?
+        return Ok(true)
+    }
+    if e.request.path == "/fails" {
+        _ = start_answer(mut e, 200, [], None)?
+        _ = write_piece(mut e, "abc")?
+        return Err("no more")
+    }
+    if e.request.path == "/secret" { return Err("the password is 123") }
+    Ok(true)
+}
+fn raw(sent: str) -> (str, Result<i64, str>) {
+    let l = unwrap(listen("127.0.0.1", 0))
+    let port = port_of(l)
+    let t = spawn(fn() {
+        var (c, _) = unwrap(accept(l))
+        wait_at_most(mut c, 5.0)
+        serve_pieces(mut c, work)
+    })
+    var c = unwrap(connect("127.0.0.1", port, 5.0))
+    _ = unwrap(write_text(mut c, sent))
+    end_writing(mut c)
+    let back = if read_rest(mut c) is Ok(b) { b } else { "" }
+    (back, wait(t))
+}
+fn all(mut e: Exchange) -> Result<str, str> {
+    var body = ""
+    while true {
+        let piece = read_piece(mut e)?
+        if len(piece) == 0 { return Ok(body) }
+        push_str(mut body, piece)
+    }
+    Ok(body)
+}
+fn main() {
+    let l = unwrap(listen("127.0.0.1", 0))
+    let at = "http://127.0.0.1:{port_of(l)}"
+    let server = spawn(fn() {
+        for _ in 0..9 {
+            var (c, _) = unwrap(accept(l))
+            wait_at_most(mut c, 5.0)
+            _ = serve_pieces(mut c, work)
+        }
+    })
+    // Up and down, in chunks and with a length.
+    let piece = repeat("ab", 25000)
+    for size in [None::<i64>, Some(1000000)] {
+        var e = unwrap(start_request("POST", "{at}/sum", [], size, 5.0))
+        for _ in 0..20 { check(write_piece(mut e, piece) == Ok(50000), "write") }
+        check(size is None || write_piece(mut e, "x") is Err(_), "more than announced")
+        check(read_answer(mut e) == Ok(200) && all(mut e) == Ok("1000000 97500000"), "sum")
+    }
+    var e = unwrap(start_request("POST", "{at}/sum", [], Some(5), 5.0))
+    _ = unwrap(write_piece(mut e, "abc"))
+    check(read_answer(mut e) is Err(_), "less than announced")
+    drop(e)
+    var e = unwrap(fetch_pieces("{at}/big", 5.0))
+    var n = 0
+    while true {
+        let p = unwrap(read_piece(mut e))
+        if len(p) == 0 { break }
+        check(len(p) <= 65536, "piece")
+        n += len(p)
+    }
+    check(n == 20000000 && e.response.status == 200 && read_piece(mut e) == Ok(""), "big")
+    drop(e)
+    // Compressed on its way, and nobody has to know.
+    var e = unwrap(fetch_pieces("{at}/zipped", 5.0))
+    var many = ""
+    for i in 0..100 { push_str(mut many, "piece {i} of many, all alike\n") }
+    check(all(mut e) == Ok(copy(many)) && header(e.response.headers, "Content-Encoding") is None && header(e.response.headers, "A") == Some("b"), "zipped")
+    drop(e)
+    for bad in ["/short", "/fails", "/zipped?fails"] {
+        var e = unwrap(fetch_pieces("{at}{bad}", 5.0))
+        check(all(mut e) is Err(_) && read_piece(mut e) is Err(_), bad)
+    }
+    var e = unwrap(fetch_pieces("{at}/secret", 5.0))
+    check(e.response.status == 500 && all(mut e) == Ok("Internal Server Error\n"), "secret")
+    wait(server)
+
+    let h = "HTTP/1.1\r\nHost: x\r\n"
+    let (back, count) = raw("GET /count {h}\r\nGET /count?size {h}\r\nHEAD /count {h}\r\nGET /count HTTP/1.0\r\n\r\n")
+    let start = "HTTP/1.1 200 OK\r\nA: b\r\n"
+    check(count == Ok(4) && back == "{start}Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n3\r\ncde\r\n1\r\nf\r\n0\r\n\r\n{start}Content-Length: 6\r\n\r\nabcdef{start}Transfer-Encoding: chunked\r\n\r\n{start}Connection: close\r\n\r\nabcdef", "forms")
+    let (back, _) = raw("GET /zipped {h}Accept-Encoding: gzip\r\n\r\n")
+    check(has(back, "Content-Encoding: gzip\r\n") && has(back, "Vary: Accept-Encoding\r\n") && !has(back, "alike\n"), "small")
+    let (back, _) = raw("GET /zipped {h}\r\nHEAD /zipped {h}Accept-Encoding: gzip\r\n\r\nGET /zipped HTTP/1.0\r\nAccept-Encoding: gzip\r\n\r\n")
+    check(has(back, "piece 7 of many, all alike\n") && !has(back[..200], "Content-Encoding"), "not for everybody")
+    // A body nobody read must not be taken for the next request.
+    let (back, count) = raw("POST /ignores {h}Content-Length: 40\r\n\r\nGET /secret {h}\r\n")
+    check(count == Ok(1) && has(back, "Connection: close") && !has(back, "500"), "unread")
+    let (back, _) = raw("GET /none {h}\r\n")
+    check(has(back, " 500 "), "no answer")
+    let (back, _) = raw("POST /sum {h}Expect: 100-continue\r\nContent-Length: 1\r\n\r\na")
+    check(starts_with(back, "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK"), "continue")
+    let (back, _) = raw("POST /sum {h}Transfer-Encoding: chunked\r\n\r\nx\r\n")
+    check(has(back, " 400 "), "a wrong chunk")
+    print("ok")
+}

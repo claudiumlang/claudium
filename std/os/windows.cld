@@ -1,0 +1,902 @@
+// ---- Windows ----
+// Added to the prelude when building for it. Answers what the library asks of
+// Linux with the functions of Windows. Files 0 to 2 are the standard ones, others
+// are the handles of Windows; sockets have the bit __SOCKET set.
+
+extern "kernel32" {
+    fn GetStdHandle(which: i32) -> i64
+    fn GetConsoleMode(handle: i64, mode: i64) -> i32
+    fn SetConsoleOutputCP(code: i32) -> i32
+    fn ReadFile(handle: i64, to: i64, size: i32, done: i64, over: i64) -> i32
+    fn ReadConsoleW(handle: i64, to: i64, size: i32, done: i64, control: i64) -> i32
+    fn WriteFile(handle: i64, from: i64, size: i32, done: i64, over: i64) -> i32
+    fn CloseHandle(handle: i64) -> i32
+    fn CreateFileW(path: i64, access: u32, share: i32, security: i64, how: i32, flags: i32, model: i64) -> i64
+    fn SetFilePointerEx(handle: i64, by: i64, at: i64, from: i32) -> i32
+    fn GetFileAttributesW(path: i64) -> i32
+    fn GetFileAttributesExW(path: i64, level: i32, to: i64) -> i32
+    fn GetFileInformationByHandleEx(handle: i64, kind: i32, to: i64, size: i32) -> i32
+    fn CreateDirectoryW(path: i64, security: i64) -> i32
+    fn RemoveDirectoryW(path: i64) -> i32
+    fn DeleteFileW(path: i64) -> i32
+    fn MoveFileExW(from: i64, to: i64, flags: i32) -> i32
+    fn GetFullPathNameW(path: i64, size: i32, to: i64, name: i64) -> i32
+    fn GetCurrentDirectoryW(size: i32, to: i64) -> i32
+    fn GetLastError() -> i32
+    fn VirtualAlloc(at: i64, size: i64, kind: i32, access: i32) -> i64
+    fn VirtualFree(at: i64, size: i64, kind: i32) -> i32
+    fn Sleep(ms: i32)
+    fn QueryPerformanceCounter(to: i64) -> i32
+    fn QueryPerformanceFrequency(to: i64) -> i32
+    fn GetSystemTimePreciseAsFileTime(to: i64)
+    fn GetCommandLineW() -> i64
+    fn GetEnvironmentStringsW() -> i64
+    fn MultiByteToWideChar(code: i32, flags: i32, from: i64, size: i32, to: i64, room: i32) -> i32
+    fn WideCharToMultiByte(code: i32, flags: i32, from: i64, size: i32, to: i64, room: i32, other: i64, used: i64) -> i32
+    fn CreateThread(security: i64, stack: i64, code: i64, arg: i64, flags: i32, id: i64) -> i64
+    fn GetActiveProcessorCount(group: i32) -> i32
+    fn CreatePipe(read: i64, write: i64, security: i64, size: i32) -> i32
+    fn CreateNamedPipeW(name: i64, mode: i32, kind: i32, most: i32, out: i32, into: i32, ms: i32, security: i64) -> i64
+    fn CreateEventW(security: i64, manual: i32, on: i32, name: i64) -> i64
+    fn WaitForMultipleObjects(n: i32, list: i64, all: i32, ms: i32) -> i32
+    fn GetOverlappedResult(handle: i64, what: i64, n: i64, wait: i32) -> i32
+    fn CancelIoEx(handle: i64, what: i64) -> i32
+    fn GetCurrentProcessId() -> i32
+    fn DuplicateHandle(from: i64, handle: i64, to: i64, copy: i64, access: i32, inherit: i32, options: i32) -> i32
+    fn InitializeProcThreadAttributeList(list: i64, n: i32, flags: i32, size: i64) -> i32
+    fn UpdateProcThreadAttribute(list: i64, flags: i32, what: i64, value: i64, size: i64, old: i64, back: i64) -> i32
+    fn DeleteProcThreadAttributeList(list: i64)
+    fn FlsAlloc(left: i64) -> i32
+    fn FlsSetValue(which: i32, value: i64) -> i32
+    fn SetNamedPipeHandleState(handle: i64, mode: i64, count: i64, time: i64) -> i32
+    fn SetHandleInformation(handle: i64, mask: i32, flags: i32) -> i32
+    fn CreateProcessW(name: i64, line: i64, a: i64, b: i64, inherit: i32, flags: i32, env: i64, dir: i64, start: i64, info: i64) -> i32
+    fn WaitForSingleObject(handle: i64, ms: i32) -> i32
+    fn GetExitCodeProcess(handle: i64, to: i64) -> i32
+    fn ExitProcess(code: i32) -> never
+    fn ConvertThreadToFiberEx(arg: i64, flags: i32) -> i64
+    fn ConvertFiberToThread() -> i32
+    fn CreateFiberEx(commit: i64, reserve: i64, flags: i32, code: i64, arg: i64) -> i64
+    fn SwitchToFiber(to: i64)
+    fn DeleteFiber(which: i64)
+    fn CreateIoCompletionPort(file: i64, port: i64, key: i64, threads: i32) -> i64
+    fn GetQueuedCompletionStatusEx(port: i64, to: i64, most: i32, count: i64, ms: i32, alert: i32) -> i32
+    fn PostQueuedCompletionStatus(port: i64, size: i32, key: i64, over: i64) -> i32
+    fn SetFileCompletionNotificationModes(file: i64, flags: i32) -> i32
+}
+extern "ntdll" {
+    fn NtCreateFile(to: i64, access: i32, what: i64, status: i64, size: i64, kind: i32, share: i32, how: i32, options: i32, more: i64, n: i32) -> i32
+    fn NtDeviceIoControlFile(file: i64, event: i64, code: i64, arg: i64, status: i64, what: i32, from: i64, n: i32, to: i64, m: i32) -> i32
+    fn NtCancelIoFileEx(file: i64, status: i64, mine: i64) -> i32
+}
+extern "api-ms-win-core-synch-l1-2-0" {
+    fn WaitOnAddress(at: i64, old: i64, size: i64, ms: i32) -> i32
+    fn WakeByAddressSingle(at: i64)
+    fn WakeByAddressAll(at: i64)
+}
+extern "bcrypt" {
+    fn BCryptGenRandom(which: i64, to: i64, size: i32, flags: i32) -> i32
+}
+extern "ws2_32" {
+    fn WSAStartup(version: i32, to: i64) -> i32
+    fn WSAGetLastError() -> i32
+    fn WSASocketW(family: i32, kind: i32, protocol: i32, info: i64, group: i32, flags: i32) -> i64
+    fn ioctlsocket(s: i64, what: i32, to: i64) -> i32
+    fn closesocket(s: i64) -> i32
+    fn connect(s: i64, at: i64, size: i32) -> i32
+    fn bind(s: i64, at: i64, size: i32) -> i32
+    fn listen(s: i64, waiting: i32) -> i32
+    fn accept(s: i64, from: i64, size: i64) -> i64
+    fn shutdown(s: i64, how: i32) -> i32
+    fn sendto(s: i64, from: i64, size: i32, flags: i32, at: i64, n: i32) -> i32
+    fn recvfrom(s: i64, to: i64, size: i32, flags: i32, from: i64, n: i64) -> i32
+    fn getsockname(s: i64, to: i64, n: i64) -> i32
+    fn getsockopt(s: i64, level: i32, name: i32, to: i64, size: i64) -> i32
+    fn select(n: i32, read: i64, write: i64, other: i64, time: i64) -> i32
+    fn WSAIoctl(s: i64, what: i32, from: i64, n: i32, to: i64, m: i32, done: i64, over: i64, code: i64) -> i32
+    fn setsockopt(s: i64, level: i32, name: i32, value: i64, size: i32) -> i32
+}
+extern "iphlpapi" {
+    fn GetNetworkParams(to: i64, size: i64) -> i32
+}
+const __SOCKET: i64 = 1099511627776
+
+fn __trouble() -> i64 {
+    match GetLastError() as i64 {
+        2 | 3 | 15 | 53 | 67 | 161 => -2
+        5 | 19 | 32 | 33 => -13
+        80 | 183 => -17
+        87 | 123 | 267 => -22
+        109 | 232 | 233 => -32
+        112 => -28
+        145 => -39
+        _ => -5
+    }
+}
+fn __net_trouble() -> i64 { __net_error(WSAGetLastError() as i64) }
+fn __net_error(e: i64) -> i64 {
+    match e {
+        0 => 0
+        10013 => -13
+        10022 => -22
+        10035 => -11
+        10048 => -98
+        10049 => -99
+        10050 | 10051 => -101
+        10053 | 10054 | 10058 => -104
+        10060 => -110
+        10061 => -111
+        10065 => -113
+        _ => -5
+    }
+}
+fn __handle(fd: i64) -> i64 { if fd < 3 { GetStdHandle((-10 - fd) as i32) } else { fd } }
+/// Windows wants text in UTF-16. The list keeps a zero at its end.
+fn __wide(p: i64) -> [u16] {
+    let n = MultiByteToWideChar(65001, 0, p, -1, 0, 0)
+    var w = list(max(n as i64, 1), 0 as u16)
+    _ = MultiByteToWideChar(65001, 0, p, -1, __ptr(w), n)
+    w
+}
+/// The same for a path. From 248 letters on, or 260 for some functions, the folder we are in
+/// included, Windows takes only whole paths that begin in a special way, and those as they
+/// are: without `/`, `.` and `..`.
+fn __wide_path(p: i64) -> [u16] {
+    let path = __wide(p)
+    if len(path) + GetCurrentDirectoryW(0, 0) as i64 < 248 { return path }
+    let n = GetFullPathNameW(__ptr(path), 0, 0, 0)
+    var whole = list(n as i64 + 1, 0 as u16)
+    let size = GetFullPathNameW(__ptr(path), n, __ptr(whole), 0) as i64
+    // The folder was changed in between, or this is no path at all.
+    if size < 248 || size >= n as i64 { return path }
+    __set_len(whole, size + 1)
+    let slashes = whole[0] == '\\' as u16 && whole[1] == '\\' as u16
+    // \\?\ is there already, \\.\ is a device.
+    if slashes && (whole[2] == '?' as u16 || whole[2] == '.' as u16) { return path }
+    var out = __wide(__ptr(if slashes { "\\\\?\\UNC\\\0" } else { "\\\\?\\\0" }))
+    _ = pop(mut out)
+    extend(mut out, whole[if slashes { 2 } else { 0 }..])
+    out
+}
+/// A block with the text in UTF-8, up to the zero or `size` pieces, and a zero.
+fn __narrow(p: i64, size: i64) -> i64 {
+    let n = WideCharToMultiByte(65001, 0, p, size as i32, 0, 0, 0, 0)
+    let to = __alloc(n as i64 + 1)
+    _ = WideCharToMultiByte(65001, 0, p, size as i32, to, n, 0, 0)
+    __store(to + n as i64, 0 as u8)
+    to
+}
+/// The arguments and the environment, laid out as Linux does. Windows gives the
+/// arguments as one line; quotes and backslashes in it have rules of their own.
+fn __arguments() -> i64 {
+    var found: [i64] = []
+    let line = GetCommandLineW()
+    var at = line
+    let next = fn(p: i64) -> i64 { __load::<u16>(p) as i64 }
+    while next(at) != 0 {
+        var word: [u16] = []
+        var quoted = false
+        while next(at) != 0 && (quoted || next(at) != ' ' as i64 && next(at) != '\t' as i64) {
+            var slashes = 0
+            while next(at) == '\\' as i64 {
+                slashes += 1
+                at += 2
+            }
+            if next(at) == '"' as i64 {
+                for _ in 0..slashes / 2 { push(mut word, '\\' as u16) }
+                if slashes % 2 == 1 { push(mut word, '"' as u16) } else { quoted = !quoted }
+                at += 2
+            } else {
+                for _ in 0..slashes { push(mut word, '\\' as u16) }
+                if slashes == 0 {
+                    push(mut word, __load::<u16>(at))
+                    at += 2
+                }
+            }
+        }
+        push(mut found, __narrow(__ptr(word), len(word)))
+        while next(at) == ' ' as i64 || next(at) == '\t' as i64 { at += 2 }
+    }
+    var vars: [i64] = []
+    at = GetEnvironmentStringsW()
+    while next(at) != 0 {
+        push(mut vars, __narrow(at, -1))
+        while next(at) != 0 { at += 2 }
+        at += 2
+    }
+    let out = __alloc((len(found) + len(vars) + 3) * 8)
+    __store(out, len(found))
+    __memcpy(out + 8, __ptr(found), len(found) * 8)
+    __store(out + 8 + len(found) * 8, 0)
+    let rest = out + 16 + len(found) * 8
+    __memcpy(rest, __ptr(vars), len(vars) * 8)
+    __store(rest + len(vars) * 8, 0)
+    out
+}
+fn __is_path(p: i64, s: str) -> bool {
+    for i in 0..len(s) { if __load::<u8>(p + i) != s[i] { return false } }
+    __load::<u8>(p + len(s)) == 0
+}
+/// Opens the read end of a pipe that holds this text.
+fn __as_file(text: str) -> i64 {
+    let a: [i64; 1] = [0]
+    let b: [i64; 1] = [0]
+    if CreatePipe(__addr(a), __addr(b), 0, 65536) == 0 { return __trouble() }
+    let done: [i64; 1] = [0]
+    _ = WriteFile(b[0], __ptr(text), len(text) as i32, __addr(done), 0)
+    _ = CloseHandle(b[0])
+    a[0]
+}
+/// What Linux has in /etc/resolv.conf.
+fn __name_servers() -> i64 {
+    let size: [i64; 1] = [0]
+    _ = GetNetworkParams(0, __addr(size))
+    let room = list(size[0] + 1, 0 as u8)
+    if GetNetworkParams(__ptr(room), __addr(size)) != 0 { return -2 }
+    // A list that starts inside: next, then the address as text.
+    var s = ""
+    var at = __ptr(room) + 272
+    while at != 0 {
+        var n = 0
+        while __load::<u8>(at + 8 + n) != 0 { n += 1 }
+        push_str(mut s, "nameserver ")
+        __push_raw(mut s, at + 8, n)
+        push_byte(mut s, '\n')
+        at = __load::<i64>(at)
+    }
+    __as_file(s)
+}
+fn __open_path(p: i64, flags: i64) -> i64 {
+    if __is_path(p, "/etc/resolv.conf") { return __name_servers() }
+    if __is_path(p, "/etc/hosts") { return __open_path(__ptr("C:\\Windows\\System32\\drivers\\etc\\hosts\0"), flags) }
+    let path = __wide_path(p)
+    let folder = flags & 0x10000 != 0
+    if folder {
+        let kind = GetFileAttributesW(__ptr(path))
+        if kind == -1 { return __trouble() }
+        if kind & 16 == 0 { return -20 }
+    }
+    let access = if flags & 1024 != 0 { 4 as u32 } else if flags & 3 == 0 { 0x80000000 } else if flags & 3 == 1 { 0x40000000 } else { 0xC0000000 }
+    let how = if flags & 64 == 0 { if flags & 512 != 0 { 5 } else { 3 } } else if flags & 128 != 0 { 1 } else if flags & 512 != 0 { 2 } else { 4 }
+    // Others may read, write and even delete it meanwhile, as on Linux.
+    let h = CreateFileW(__ptr(path), access, 7, 0, how as i32, if folder { 0x02000000 } else { 128 }, 0)
+    if h == -1 {
+        let kind = GetFileAttributesW(__ptr(path))
+        let why = __trouble()
+        return if why == -13 && kind != -1 && kind & 16 != 0 { -21 } else { why }
+    }
+    h
+}
+/// Seconds and nanoseconds since 1970 for a time in Windows' steps of 100 ns
+/// since 1601.
+fn __since_1970(t: i64) -> (i64, i64) {
+    let u = t - 116444736000000000
+    (u / 10000000, u % 10000000 * 100)
+}
+fn __file_status(p: i64, to: i64) -> i64 {
+    let path = __wide_path(p)
+    let raw: [i64; 5] = [0; 5]
+    let at = __addr(raw)
+    if GetFileAttributesExW(__ptr(path), 0, at) == 0 { return __trouble() }
+    let kind = __load::<u32>(at) as i64
+    __store(to + 24, if kind & 16 != 0 { 0x41FF } else if kind & 1 != 0 { 0x8124 } else { 0x81B6 })
+    __store(to + 48, __load::<u32>(at + 28) as i64 << 32 | __load::<u32>(at + 32) as i64)
+    let (s, ns) = __since_1970(__load::<u32>(at + 20) as i64 | __load::<u32>(at + 24) as i64 << 32)
+    __store(to + 88, s)
+    __store(to + 96, ns)
+    0
+}
+/// Entries of an open folder, rewritten the way Linux gives them.
+fn __folder(fd: i64, to: i64, room: i64) -> i64 {
+    let from = __alloc(room / 4)
+    var out = 0
+    if GetFileInformationByHandleEx(fd, 10, from, (room / 4) as i32) != 0 {
+        var at = from
+        while true {
+            let name = __narrow(at + 104, __load::<u32>(at + 60) as i64 / 2)
+            var size = 0
+            while __load::<u8>(name + size) != 0 { size += 1 }
+            let whole = (19 + size + 1 + 7) & -8
+            let kind = __load::<u32>(at + 56) as i64
+            __store(to + out + 16, whole as u16)
+            __store(to + out + 18, if kind & 1024 != 0 { 10 as u8 } else if kind & 16 != 0 { 4 } else { 8 })
+            __memcpy(to + out + 19, name, size + 1)
+            __free(name, size + 1)
+            out += whole
+            let next = __load::<u32>(at) as i64
+            if next == 0 { break }
+            at += next
+        }
+    }
+    __free(from, room / 4)
+    out
+}
+/// One line out of all arguments, which the other program takes apart again.
+fn __command_line(list: i64) -> str {
+    var line = ""
+    var at = list
+    while __load::<i64>(at) != 0 {
+        if at != list { push_byte(mut line, ' ') }
+        var p = __load::<i64>(at)
+        // Only where needed: some programs do not expect them around `/c`.
+        var quotes = at == list || __load::<u8>(p) == 0
+        var i = p
+        while __load::<u8>(i) != 0 {
+            let c = __load::<u8>(i)
+            if c == ' ' || c == '\t' || c == '"' { quotes = true }
+            i += 1
+        }
+        if quotes { push_byte(mut line, '"') }
+        var slashes = 0
+        while __load::<u8>(p) != 0 {
+            let c = __load::<u8>(p)
+            if c == '\\' {
+                slashes += 1
+            } else {
+                // Before a quote, backslashes count twice.
+                if c == '"' { for _ in 0..=slashes { push_byte(mut line, '\\') } }
+                slashes = 0
+            }
+            push_byte(mut line, c)
+            p += 1
+        }
+        if quotes {
+            for _ in 0..slashes { push_byte(mut line, '\\') }
+            push_byte(mut line, '"')
+        }
+        at += 8
+    }
+    push_byte(mut line, '\0')
+    line
+}
+/// Starts a program: its path, its arguments, and the address of its three files.
+/// `vars` are all variables of the new program, `folder` where it starts or 0.
+fn __run_program(path: i64, list: i64, files: i64, vars: i64, folder: i64) -> i64 {
+    let line = __wide(__ptr(__command_line(list)))
+    let start: [i64; 14] = [0; 14]
+    let s = __addr(start)
+    __store(s, 112 as i32)
+    __store(s + 60, 256 as i32)
+    // Copies that can be passed on, and a list with just these: whatever other threads
+    // start or open meanwhile, the new program gets nothing else.
+    let copies: [i64; 3] = [0; 3]
+    var n = 0
+    for i in 0..3 {
+        let at = __addr(copies) + n * 8
+        if DuplicateHandle(-1, __handle(__load::<i64>(files + i * 8)), -1, at, 0, 1, 2) == 0 { continue }
+        __store(s + 80 + i * 8, __load::<i64>(at))
+        n += 1
+    }
+    let size: [i64; 1] = [0]
+    _ = InitializeProcThreadAttributeList(0, 1, 0, __addr(size))
+    let list = __alloc(size[0])
+    __store(s + 104, list)
+    var r = InitializeProcThreadAttributeList(list, 1, 0, __addr(size))
+    if r != 0 && n > 0 { r = UpdateProcThreadAttribute(list, 0, 0x20002, __addr(copies), n * 8, 0, 0) }
+    let info: [i64; 3] = [0; 3]
+    // One after another, each with its zero, and another zero at the end.
+    var all: [u16] = []
+    var at = vars
+    while __load::<i64>(at) != 0 {
+        extend(mut all, __wide(__load::<i64>(at)))
+        at += 8
+    }
+    push(mut all, 0)
+    push(mut all, 0)
+    let there = if folder != 0 { __wide(folder) } else { [] }
+    if r != 0 { r = CreateProcessW(__ptr(__wide_path(path)), __ptr(line), 0, 0, (n > 0) as i32, 0x80400, __ptr(all), if folder != 0 { __ptr(there) } else { 0 }, s, __addr(info)) }
+    let why = if r == 0 { __trouble() } else { 0 }
+    DeleteProcThreadAttributeList(list)
+    __free(list, size[0])
+    for i in 0..n { _ = CloseHandle(copies[i]) }
+    if r == 0 { return why }
+    _ = CloseHandle(info[1])
+    info[0]
+}
+/// A pipe whose end on our side can be used without waiting, which only those with
+/// names can. The name is new every time, and nobody else can open it: it allows
+/// one connection, from this computer, and only the first pipe of that name.
+fn __two_ends(to: i64, ours: i64) -> i64 {
+    let number = __atomic_add(__rt() + 3072, 1)
+    let name = __wide(__ptr("\\\\.\\pipe\\claudium-{GetCurrentProcessId()}-{number}\0"))
+    // 1 is for reading, 2 for writing, 0x80000 for the first one, 8 refuses others
+    // from the network.
+    let a = CreateNamedPipeW(__ptr(name), (if ours == 0 { 1 } else { 2 }) | 0x40080000, 8, 1, 65536, 65536, 0, 0)
+    if a == -1 { return __trouble() }
+    let b = CreateFileW(__ptr(name), if ours == 0 { 0x40000000 as u32 } else { 0x80000000 }, 0, 0, 3, 0, 0)
+    if b == -1 {
+        let why = __trouble()
+        _ = CloseHandle(a)
+        return why
+    }
+    __store(to, (if ours == 0 { a } else { b }) as i32)
+    __store(to + 4, (if ours == 0 { b } else { a }) as i32)
+    0
+}
+/// Writes to one pipe while it reads from two, until both have ended. At `all`: the
+/// three pipes, the text to write and its length, and where the strings to fill are.
+fn __exchange(all: i64) {
+    // One request each: the result, then how many bytes, ..., the event.
+    let raw: [i64; 12] = [0; 12]
+    let events: [i64; 3] = [0; 3]
+    let running: [bool; 3] = [false; 3]
+    let ended: [bool; 3] = [false; 3]
+    var (raw, events, running, ended) = (raw, events, running, ended)
+    for i in 0..3 {
+        events[i] = CreateEventW(0, 1, 0, 0)
+        if events[i] == 0 { panic("the system has no memory left") }
+        raw[i * 4 + 3] = events[i]
+    }
+    let at = __addr(raw)
+    var done = 0
+    let text = __load::<i64>(all + 24)
+    let size = __load::<i64>(all + 32)
+    while !ended[1] || !ended[2] {
+        for i in 0..3 {
+            if running[i] || ended[i] { continue }
+            let pipe = __load::<i64>(all + i * 8)
+            var ok = true
+            if i == 0 {
+                if done < size { ok = WriteFile(pipe, text + done, min(size - done, 0x40000000) as i32, 0, at) != 0 }
+            } else {
+                let to = __load::<i64>(all + 32 + i * 8)
+                let n = len(__deref::<str>(to))
+                if __cap(__deref::<str>(to)) - n < 4096 { __grow_str(mut __deref::<str>(to), n + 32768) }
+                ok = ReadFile(pipe, __ptr(__deref::<str>(to)) + n, (__cap(__deref::<str>(to)) - n) as i32, 0, at + i * 32) != 0
+            }
+            // 997: it goes on by itself, and sets the event at the end.
+            if i == 0 && done >= size || !ok && GetLastError() != 997 {
+                ended[i] = true
+                if i == 0 { _ = CloseHandle(pipe) }
+            } else {
+                running[i] = true
+            }
+        }
+        let wait_for: [i64; 3] = [0; 3]
+        let which: [i64; 3] = [0; 3]
+        var (wait_for, which) = (wait_for, which)
+        var n = 0
+        for i in 0..3 {
+            if !running[i] { continue }
+            wait_for[n] = events[i]
+            which[n] = i
+            n += 1
+        }
+        if n == 0 { continue }
+        let k = WaitForMultipleObjects(n as i32, __addr(wait_for), 0, -1) as i64
+        if k < 0 || k >= n { panic("cannot wait for the other program") }
+        let i = which[k]
+        let moved: [i32; 1] = [0]
+        running[i] = false
+        if GetOverlappedResult(__load::<i64>(all + i * 8), at + i * 32, __addr(moved), 0) == 0 {
+            // Its end is closed.
+            ended[i] = true
+            if i == 0 { _ = CloseHandle(__load::<i64>(all)) }
+        } else if i == 0 {
+            done += moved[0] as i64
+        } else {
+            let to = __load::<i64>(all + 32 + i * 8)
+            __set_len(__deref::<str>(to), len(__deref::<str>(to)) + moved[0] as i64)
+        }
+    }
+    if !ended[0] {
+        let pipe = __load::<i64>(all)
+        if running[0] {
+            // Nobody wants the rest. The request must be over before its memory is gone.
+            _ = CancelIoEx(pipe, at)
+            let moved: [i32; 1] = [0]
+            _ = GetOverlappedResult(pipe, at, __addr(moved), 1)
+        }
+        _ = CloseHandle(pipe)
+    }
+    for e in events { _ = CloseHandle(e) }
+}
+/// The kind of address is another number for IPv6: 10 on Linux, 23 here.
+fn __family(at: i64, from: i64, to: i64) {
+    if at != 0 && __load::<u16>(at) as i64 == from { __store(at, to as u16) }
+}
+/// Whether calls on this socket wait (0) or fail at once if there is nothing (1).
+/// Linux can choose that for each call, Windows only for the socket.
+fn __patience(s: i64, on: i64) {
+    let v: [i32; 1] = [on as i32]
+    _ = ioctlsocket(s, 0x8004667E as u32 as i32, __addr(v))
+}
+/// True if this call should have waited, but a task left the socket like that. It
+/// is changed back then.
+fn __in_a_hurry(s: i64, r: i32, flags: i64) -> bool {
+    if r >= 0 || flags & 64 != 0 || WSAGetLastError() != 10035 { return false }
+    __patience(s, 0)
+    true
+}
+/// Waits for one socket, at most this many microseconds, or for ever if 0.
+fn __one_ready(s: i64, events: i64, most: i64) -> i64 {
+    let first: [i64; 2] = [1, s]
+    let other: [i64; 2] = [1, s]
+    let time: [i32; 2] = [(most / 1000000) as i32, (most % 1000000) as i32]
+    // Failing to connect only shows up among the others.
+    let more: [i64; 2] = [1, s]
+    select(0, if events & 1 != 0 { __addr(first) } else { 0 }, if events & 4 != 0 { __addr(more) } else { 0 }, __addr(other), if most == 0 { 0 } else { __addr(time) }) as i64
+}
+
+// ---- waiting for many sockets ----
+// Done as libuv, wepoll and Rust's mio do: the driver behind Windows' sockets can
+// watch one until something happens, and reports to a completion port. One request
+// is one wait of one task, which is also what `EPOLLONESHOT` means on Linux.
+// The state: 0 the port, 8 free requests, 16 blocks of 32 requests, 24 how many
+// requests are running. A block: 0 the next one, 8 its handle of the driver, which
+// gets slow with more than 32 requests, 16 the requests. A request: 0 its status, 16
+// the question, with the socket at 32 and the events at 40, 48 the task, 56 the
+// handle, 64 the next free one. Windows writes to it until it is reported, even
+// after it was called off.
+
+const __DRIVER: str = "\\Device\\Afd\\Claudium\0"
+
+fn __new_waits() -> i64 {
+    let port = CreateIoCompletionPort(-1, 0, 0, 1)
+    if port == 0 { return __trouble() }
+    let w = __alloc(32)
+    __memset(w, 0, 32)
+    __store(w, port)
+    w
+}
+fn __more_requests(w: i64) -> i64 {
+    let name = __wide(__ptr(__DRIVER))
+    let bytes = (len(name) - 1) * 2
+    let text: [i64; 2] = [bytes | bytes << 16, __ptr(name)]
+    let what: [i64; 6] = [48, 0, __addr(text), 0, 0, 0]
+    let status: [i64; 2] = [0; 2]
+    let file: [i64; 1] = [0]
+    if NtCreateFile(__addr(file), 0x100000, __addr(what), __addr(status), 0, 0, 3, 1, 0, 0, 0) != 0 { return -5 }
+    // 2: no need to signal the handle as well.
+    if CreateIoCompletionPort(file[0], __load::<i64>(w), 0, 0) == 0 || SetFileCompletionNotificationModes(file[0], 2) == 0 {
+        let why = __trouble()
+        _ = CloseHandle(file[0])
+        return why
+    }
+    let block = __alloc(16 + 32 * 72)
+    __store(block, __load::<i64>(w + 16))
+    __store(block + 8, file[0])
+    __store(w + 16, block)
+    for i in 0..32 {
+        let q = block + 16 + i * 72
+        __store(q + 56, file[0])
+        __store(q + 64, __load::<i64>(w + 8))
+        __store(w + 8, q)
+    }
+    0
+}
+fn __ask_for(w: i64, s: i64, events: i64, t: i64) -> i64 {
+    if __load::<i64>(w + 8) == 0 {
+        let r = __more_requests(w)
+        if r < 0 { return r }
+    }
+    // Programs that sit between us and the network may have wrapped the socket.
+    var base: [i64; 1] = [s]
+    let n: [i64; 1] = [0]
+    if WSAIoctl(s, 0x48000022, 0, 0, __addr(base), 8, __addr(n), 0, 0) != 0 { base[0] = s }
+    let q = __load::<i64>(w + 8)
+    __store(q, 0x103)
+    __store(q + 8, 0)
+    __store(q + 16, 0x7FFFFFFFFFFFFFFF)
+    __store(q + 24, 1)
+    __store(q + 32, base[0])
+    // To read: something came, the end, a break, a new connection. To write: there is
+    // room, a break. Both: closed here, could not connect.
+    __store(q + 40, (if events & 1 != 0 { 0x1B9 } else { 0 }) | (if events & 4 != 0 { 0x134 } else { 0 }))
+    __store(q + 48, t)
+    let r = NtDeviceIoControlFile(__load::<i64>(q + 56), 0, 0, q, q, 0x12024, q + 16, 32, q + 16, 32)
+    // 0 is done already, and reported all the same; 0x103 is under way.
+    if r != 0 && r != 0x103 { return if r == 0xC0000008 as u32 as i32 { -9 } else { -5 } }
+    __store(w + 8, __load::<i64>(q + 64))
+    __store(w + 24, __load::<i64>(w + 24) + 1)
+    __store(t + 88, q)
+    0
+}
+/// Calls off what this task waits for.
+fn __call_off(t: i64) -> i64 {
+    let q = __load::<i64>(t + 88)
+    let mine: [i64; 2] = [0; 2]
+    __store(q + 48, 0)
+    _ = NtCancelIoFileEx(__load::<i64>(q + 56), q, __addr(mine))
+    0
+}
+/// Writes down the tasks that can go on, the way `epoll` does on x86-64.
+fn __what_happened(w: i64, to: i64, most: i64, ms: i64) -> i64 {
+    let raw: [i64; 1024] = [0; 1024]
+    let count: [i32; 1] = [0]
+    if GetQueuedCompletionStatusEx(__load::<i64>(w), __addr(raw), min(most, 256) as i32, __addr(count), ms as i32, 0) == 0 { return 0 }
+    var n = 0
+    for i in 0..count[0] as i64 {
+        let q = raw[i * 4 + 1]
+        // Another thread rang.
+        if q == 0 { continue }
+        let t = __load::<i64>(q + 48)
+        __store(q + 64, __load::<i64>(w + 8))
+        __store(w + 8, q)
+        __store(w + 24, __load::<i64>(w + 24) - 1)
+        if t != 0 {
+            __store(to + n * 12 + 4, t)
+            n += 1
+        }
+    }
+    n
+}
+fn __end_waits(w: i64) {
+    let none: [i64; 384] = [0; 384]
+    while __load::<i64>(w + 24) > 0 { _ = __what_happened(w, __addr(none), 256, -1) }
+    var block = __load::<i64>(w + 16)
+    while block != 0 {
+        let next = __load::<i64>(block)
+        _ = CloseHandle(__load::<i64>(block + 8))
+        __free(block, 16 + 32 * 72)
+        block = next
+    }
+    _ = CloseHandle(__load::<i64>(w))
+    __free(w, 32)
+}
+fn __net(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    let s = a & (__SOCKET - 1)
+    if n == 41 {
+        if __load::<i64>(__rt() + 1168) == 0 {
+            let info: [i64; 64] = [0; 64]
+            if WSAStartup(0x202, __addr(info)) != 0 { return -5 }
+            __store(__rt() + 1168, 1)
+        }
+        // Not passed on to programs we start.
+        let r = WSASocketW(if a == 10 { 23 } else { a as i32 }, (b & 15) as i32, 0, 0, 0, 0x81)
+        if r == -1 { return __net_trouble() }
+        if a == 10 {
+            // On Linux, a socket for IPv6 takes IPv4 as well.
+            let no: [i32; 1] = [0]
+            _ = setsockopt(r, 41, 27, __addr(no), 4)
+        }
+        return r | __SOCKET
+    }
+    if n == 42 || n == 49 {
+        __family(b, 10, 23)
+        let r = if n == 42 { connect(s, b, c as i32) } else { bind(s, b, c as i32) }
+        __family(b, 23, 10)
+        let why = if r != 0 { __net_trouble() } else { 0 }
+        // Not done yet is something else than nothing there.
+        return if n == 42 && why == -11 { -115 } else { why }
+    }
+    if n == 55 {
+        // Only for how connecting went.
+        let e: [i32; 1] = [0]
+        let size: [i32; 1] = [4]
+        if getsockopt(s, 0xFFFF, 0x1007, __addr(e), __addr(size)) != 0 { return __net_trouble() }
+        __store(d, -__net_error(e[0] as i64) as i32)
+        return 0
+    }
+    if n == 50 { return if listen(s, b as i32) != 0 { __net_trouble() } else { 0 } }
+    if n == 288 {
+        let r = accept(s, b, c)
+        if r == -1 { return __net_trouble() }
+        __family(b, 23, 10)
+        _ = SetHandleInformation(r, 1, 0)
+        return r | __SOCKET
+    }
+    if n == 51 {
+        let r = getsockname(s, b, c)
+        __family(b, 23, 10)
+        return if r != 0 { __net_trouble() } else { 0 }
+    }
+    if n == 48 { return if shutdown(s, b as i32) != 0 { __net_trouble() } else { 0 } }
+    if n == 54 {
+        if b == 6 { return setsockopt(s, 6, c as i32, d, e as i32) as i64 }
+        if c == 20 || c == 21 {
+            let ms: [i32; 1] = [(__load::<i64>(d) * 1000 + (__load::<i64>(d + 8) + 999) / 1000) as i32]
+            return setsockopt(s, 0xFFFF, if c == 20 { 0x1006 } else { 0x1005 }, __addr(ms), 4) as i64
+        }
+        // Using an address again is always possible here.
+        return 0
+    }
+    if n == 44 {
+        if d & 64 != 0 { __patience(s, 1) }
+        __family(e, 10, 23)
+        var r = sendto(s, b, min(c, 0x40000000) as i32, 0, e, f as i32)
+        if __in_a_hurry(s, r, d) { r = sendto(s, b, min(c, 0x40000000) as i32, 0, e, f as i32) }
+        let why = if r < 0 { __net_trouble() } else { r as i64 }
+        __family(e, 23, 10)
+        return why
+    }
+    if n == 45 || n == 0 {
+        let (from, size) = if n == 45 { (e, f) } else { (0, 0) }
+        if n == 45 && d & 64 != 0 { __patience(s, 1) }
+        var r = recvfrom(s, b, min(c, 0x40000000) as i32, 0, from, size)
+        if __in_a_hurry(s, r, if n == 45 { d } else { 0 }) { r = recvfrom(s, b, min(c, 0x40000000) as i32, 0, from, size) }
+        let why = if r < 0 { __net_trouble() } else { r as i64 }
+        __family(from, 23, 10)
+        return why
+    }
+    if n == 72 {
+        __patience(s, if c & 2048 != 0 { 1 } else { 0 })
+        return 0
+    }
+    if n == 3 { return if closesocket(s) != 0 { __net_trouble() } else { 0 } }
+    -38
+}
+/// Where a place for `__read_console` is, and behind it its lock.
+const __AT_CONSOLE: i64 = 3144
+/// Reads what somebody types. `ReadFile` would give letters in the console's own old way of
+/// writing them, or none at all. The place has at 8 and 16 from where to where bytes
+/// are left, 24 the first half of a character whose other half is still to come, then room for
+/// 1025 pieces of UTF-16 and from 2088 on for the same in UTF-8.
+fn __read_console(h: i64, to: i64, most: i64) -> i64 {
+    __raw_lock(__rt() + __AT_CONSOLE + 8)
+    if __load::<i64>(__rt() + __AT_CONSOLE) == 0 { __store(__rt() + __AT_CONSOLE, VirtualAlloc(0, 8192, 0x3000, 4)) }
+    let at = __load::<i64>(__rt() + __AT_CONSOLE)
+    let got = if at == 0 { -12 } else { __fill_console(h, at) }
+    let n = min(got, most)
+    if n > 0 {
+        __memcpy(to, at + 2088 + __load::<i64>(at + 8), n)
+        __store(at + 8, __load::<i64>(at + 8) + n)
+    }
+    __raw_unlock(__rt() + __AT_CONSOLE + 8)
+    n
+}
+/// How many bytes are there now, 0 at the end.
+fn __fill_console(h: i64, at: i64) -> i64 {
+    let done: [i64; 1] = [0]
+    while __load::<i64>(at + 8) == __load::<i64>(at + 16) {
+        let half = __load::<i64>(at + 24)
+        let kept = (half != 0) as i64
+        __store(at + 32, half as u16)
+        if ReadConsoleW(h, at + 32 + kept * 2, 1024, __addr(done), 0) == 0 { return __trouble() }
+        // Ctrl-Z at the beginning of a line is the end, as in all programs there.
+        if done[0] == 0 || kept == 0 && __load::<u16>(at + 32) == 26 { return 0 }
+        var n = done[0] + kept
+        let last = __load::<u16>(at + 32, n - 1) as i64
+        let open = last >= 0xD800 && last < 0xDC00
+        if open { n -= 1 }
+        __store(at + 24, if open { last } else { 0 })
+        __store(at + 8, 0)
+        __store(at + 16, if n > 0 { WideCharToMultiByte(65001, 0, at + 32, n as i32, at + 2088, 3075, 0, 0) as i64 } else { 0 })
+    }
+    __load::<i64>(at + 16) - __load::<i64>(at + 8)
+}
+fn __system(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    if a & __SOCKET != 0 && a > 0 && a < 2 * __SOCKET && (n == 0 || n == 3 || n == 72 || n >= 41 && n <= 55 || n == 288) || n == 41 {
+        return __net(n, a, b, c, d, e, f)
+    }
+    let done: [i64; 1] = [0]
+    let out = __addr(done)
+    if n == 0 {
+        if a == 0 && GetConsoleMode(__handle(0), out) != 0 { return __read_console(__handle(0), b, c) }
+        if ReadFile(__handle(a), b, min(c, 0x40000000) as i32, out, 0) == 0 {
+            // The other end of the pipe is closed: that is the end.
+            let why = __trouble()
+            return if why == -32 { 0 } else { why }
+        }
+        return done[0]
+    }
+    if n == 1 {
+        if WriteFile(__handle(a), b, min(c, 0x40000000) as i32, out, 0) == 0 { return __trouble() }
+        // A full pipe takes nothing.
+        return if done[0] == 0 && c > 0 { -11 } else { done[0] }
+    }
+    if n == 9 {
+        let p = VirtualAlloc(0, b, 0x3000, 4)
+        return if p == 0 { -12 } else { p }
+    }
+    if n == 11 { return if VirtualFree(a, 0, 0x8000) == 0 { -22 } else { 0 } }
+    if n == 202 {
+        if b & 127 == 1 {
+            if c == 1 { WakeByAddressSingle(a) } else { WakeByAddressAll(a) }
+            return 0
+        }
+        let old: [i64; 1] = [c]
+        let ms = if d == 0 { -1 } else { __load::<i64>(d) * 1000 + __load::<i64>(d + 8) / 1000000 }
+        return if WaitOnAddress(a, __addr(old), 4, ms as i32) == 0 { -110 } else { 0 }
+    }
+    if n == 231 { ExitProcess(a as i32) }
+    if n == 228 {
+        if a == 0 {
+            GetSystemTimePreciseAsFileTime(out)
+            let (s, ns) = __since_1970(done[0])
+            __store(b, s)
+            __store(b + 8, ns)
+        } else {
+            let each: [i64; 1] = [0]
+            _ = QueryPerformanceCounter(out)
+            _ = QueryPerformanceFrequency(__addr(each))
+            __store(b, done[0] / each[0])
+            __store(b + 8, done[0] % each[0] * 1000000000 / each[0])
+        }
+        return 0
+    }
+    if n == 35 {
+        Sleep((__load::<i64>(a) * 1000 + (__load::<i64>(a + 8) + 999999) / 1000000) as i32)
+        return 0
+    }
+    if n == 318 { return if BCryptGenRandom(0, a, b as i32, 2) == 0 { b } else { -5 } }
+    if n == 16 {
+        if GetConsoleMode(__handle(a), out) == 0 { return -25 }
+        _ = SetConsoleOutputCP(65001)
+        return 0
+    }
+    if n == 291 { return __new_waits() }
+    if n == 233 {
+        // Every wait is new here, so changing one (3) is the same as adding it.
+        return if b == 2 { __call_off(d) } else { __ask_for(a, c & (__SOCKET - 1), __load::<u32>(d) as i64 & 7, __load::<i64>(d + 4)) }
+    }
+    if n == 281 { return __what_happened(a, b, c, d) }
+    if n == 1007 {
+        __end_waits(a)
+        return 0
+    }
+    if n == 1009 { return PostQueuedCompletionStatus(__load::<i64>(a), 0, 0, 0) as i64 }
+    if n == 1008 { return __one_ready(a & (__SOCKET - 1), b, c) }
+    // Stacks: this thread's own as one, change to another, a new one, away with it.
+    // 1 keeps floating point numbers apart.
+    if n == 1003 { return ConvertThreadToFiberEx(0, 1) }
+    if n == 1004 {
+        SwitchToFiber(a)
+        return 0
+    }
+    if n == 1005 { return CreateFiberEx(0, b, 1, a, 0) }
+    if n == 1006 {
+        if a == 0 { _ = ConvertFiberToThread() } else { DeleteFiber(a) }
+        return 0
+    }
+    if n == 1000 { return __arguments() }
+    // A new thread, with 8 MB of stack that is only used once touched.
+    if n == 1001 {
+        let h = CreateThread(0, 8388608, a, b, 0x10000, 0)
+        if h == 0 { return -11 }
+        return CloseHandle(h) as i64
+    }
+    if n == 1002 { return __run_program(a, b, c, d, e) }
+    if n == 204 {
+        let k = GetActiveProcessorCount(0xFFFF) as i64
+        for i in 0..b / 8 { __store(c + i * 8, if k >= (i + 1) * 64 { -1 } else if k <= i * 64 { 0 } else { (1 << (k - i * 64)) - 1 }) }
+        return b
+    }
+    if n == 2 { return __open_path(a, b) }
+    if n == 3 { return if CloseHandle(a) == 0 { -9 } else { 0 } }
+    if n == 8 { return if SetFilePointerEx(a, b, out, c as i32) == 0 { __trouble() } else { done[0] } }
+    if n == 262 { return __file_status(b, c) }
+    if n == 217 { return __folder(a, b, c) }
+    if n == 21 { return if GetFileAttributesW(__ptr(__wide_path(a))) == -1 { __trouble() } else { 0 } }
+    if n == 83 { return if CreateDirectoryW(__ptr(__wide_path(a)), 0) == 0 { __trouble() } else { 0 } }
+    if n == 84 { return if RemoveDirectoryW(__ptr(__wide_path(a))) == 0 { __trouble() } else { 0 } }
+    if n == 87 { return if DeleteFileW(__ptr(__wide_path(a))) == 0 { __trouble() } else { 0 } }
+    if n == 82 { return if MoveFileExW(__ptr(__wide_path(a)), __ptr(__wide_path(b)), 1) == 0 { __trouble() } else { 0 } }
+    // Permissions work in another way here; new files get those of the folder.
+    if n == 90 || n == 91 { return 0 }
+    if n == 79 {
+        let w = list(32768, 0 as u16)
+        let k = GetCurrentDirectoryW(32768, __ptr(w)) as i64
+        let text = __narrow(__ptr(w), k)
+        var size = 0
+        while __load::<u8>(text + size) != 0 { size += 1 }
+        if size + 1 > b { return -34 }
+        for i in 0..=size {
+            let c = __load::<u8>(text + i)
+            __store(a + i, if c == '\\' { '/' } else { c })
+        }
+        __free(text, size + 1)
+        return size + 1
+    }
+    if n == 293 { return __two_ends(a, c) }
+    if n == 1012 {
+        __exchange(a)
+        return 0
+    }
+    if n == 1010 { return FlsAlloc(a) as i64 }
+    if n == 1011 { return FlsSetValue(a as i32, b) as i64 }
+    if n == 72 {
+        let mode: [i32; 1] = [1]
+        return if SetNamedPipeHandleState(a, __addr(mode), 0, 0) == 0 { -22 } else { 0 }
+    }
+    if n == 61 {
+        _ = WaitForSingleObject(a, -1)
+        _ = GetExitCodeProcess(a, out)
+        __store(b, done[0] as i32)
+        return CloseHandle(a) as i64
+    }
+    // There are no signals.
+    if n == 14 { return 0 }
+    if n == 128 { return -11 }
+    -38
+}

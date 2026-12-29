@@ -1,0 +1,46 @@
+// Fast random numbers for games and tests. Not for passwords or keys.
+
+struct Rng {
+    state: u64
+}
+/// The same seed always gives the same numbers.
+fn rng(seed: i64) -> Rng {
+    Rng { state: seed as u64 }
+}
+/// A generator seeded from the clock.
+fn rng_from_clock() -> Rng {
+    let t = [0, 0]
+    __syscall(228, 0, __ptr(t))
+    Rng { state: (t[0] * 1000000007 + t[1]) as u64 }
+}
+fn next(mut r: Rng) -> u64 {
+    r.state += 0x9E3779B97F4A7C15
+    var z = r.state
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    z ^ (z >> 31)
+}
+/// A whole number from 0 up to, but not including, n.
+fn below(mut r: Rng, n: i64) -> i64 {
+    if n <= 0 { panic("below needs a number above zero, found {n}") }
+    (next(mut r) % n as u64) as i64
+}
+/// A whole number from low to high, both included.
+fn between(mut r: Rng, low: i64, high: i64) -> i64 {
+    if high < low { panic("between needs the smaller number first, found {low} and {high}") }
+    // All 64 bits make one number more than fits.
+    let count = (high - low) as u64 + 1
+    if count == 0 { return next(mut r) as i64 }
+    low + (next(mut r) % count) as i64
+}
+/// From 0.0 up to, but not including, 1.0.
+fn unit(mut r: Rng) -> f64 {
+    (next(mut r) >> 11) as f64 / 9007199254740992.0
+}
+fn shuffle<T>(mut xs: [T], mut r: Rng) {
+    var i = len(xs) - 1
+    while i > 0 {
+        swap(mut xs, i, below(mut r, i + 1))
+        i -= 1
+    }
+}

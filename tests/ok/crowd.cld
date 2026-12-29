@@ -1,0 +1,80 @@
+//> ok
+//skip wasm
+// Many threads at one lock and one channel, with pauses so that some fall asleep.
+import "std/thread"
+import "std/time"
+import "std/process"
+
+fn check(ok: bool, what: str) { if !ok { panic(what) } }
+fn lines_of(senders: i64, takers: i64, each: i64, slow: i64) {
+    let line: Channel<str> = channel()
+    var from: [Thread<i64>] = []
+    for s in 0..senders {
+        let end = copy(line)
+        push(mut from, spawn(fn() {
+            for i in 0..each {
+                if slow > 0 && i % slow == 0 { sleep(0.0002) }
+                check(send(end, "{s * each + i}"), "open")
+            }
+            0
+        }))
+    }
+    let seen = share(list(senders * each, 0))
+    var to: [Thread<i64>] = []
+    for t in 0..takers {
+        let (end, all) = (copy(line), copy(seen))
+        push(mut to, spawn(fn() {
+            var last = list(senders, -1)
+            var n = 0
+            while receive(end) is Some(text) {
+                var v = 0
+                for c in text { v = v * 10 + (c - '0') as i64 }
+                // What one sends arrives in that order.
+                check(v % each > last[v / each], "in order")
+                last[v / each] = v % each
+                with(all, fn(mut xs) { xs[v] += 1 })
+                n += 1
+                if slow > 0 && n % (slow * 3) == 0 { sleep(0.0003) }
+            }
+            n
+        }))
+    }
+    while pop(mut from) is Some(t) { _ = wait(t) }
+    close(line)
+    check(!send(line, "late"), "closed")
+    var n = 0
+    while pop(mut to) is Some(t) { n += wait(t) }
+    check(n == senders * each, "all")
+    for x in value_of(seen) { check(x == 1, "each once") }
+}
+fn main() {
+    for round in 0..6 {
+        lines_of(1, 1, 3000, 0)
+        lines_of(4, 1, 700, 0)
+        lines_of(1, 5, 2000, 0)
+        lines_of(3, 4, 800, 50)
+        lines_of(6, 6, 300, 7)
+    }
+    // Left with items in it, taken and not.
+    let left: Channel<[str]> = channel()
+    for i in 0..10 { _ = send(left, ["{i}"]) }
+    check(receive(left) == Some(["0"]) && try_receive(left) == Some(["1"]), "first two")
+    _ = send(left, ["more"])
+    let sum = share(0)
+    var all: [Thread<i64>] = []
+    for i in 0..12 {
+        let s = copy(sum)
+        push(mut all, spawn(fn() {
+            for k in 0..2000 { with(s, fn(mut v) { v += 1; if k % 500 == 0 { sleep(0.0001) } }) }
+            0
+        }))
+    }
+    // Starting programs while other threads work.
+    for i in 0..5 {
+        let r = run("sh", ["-c", "echo $0; exit {i}", "it"])
+        if r is Ok(o) { check(o.code == i && o.out == "it\n", "program") } else { check(cores() > 0, "") }
+    }
+    while pop(mut all) is Some(t) { _ = wait(t) }
+    check(value_of(sum) == 24000, "sum")
+    print("ok")
+}

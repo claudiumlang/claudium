@@ -1,0 +1,199 @@
+// Folders, paths, and what is known about files. Reading and writing them is in
+// "std/io".
+import "std/io"
+
+struct FileInfo {
+    size: i64
+    folder: bool
+    // The path itself is a link; everything else is about what it leads to.
+    link: bool
+    // When the contents last changed, in seconds since 1970.
+    changed: f64
+    // Permission bits, as `chmod` takes them.
+    mode: i64
+}
+fn __done(code: i64) -> Result<bool, str> {
+    if code < 0 { Err(__error(code)) } else { Ok(true) }
+}
+fn __stat(path: str, flags: i64) -> Result<[i64; 18], str> {
+    if __find_byte(path, 0) >= 0 { return Err(__error(-22)) }
+    let raw: [i64; 18] = [0; 18]
+    let p = "{path}\0"
+    let r = __syscall(262, -100, __ptr(p), __addr(raw), flags)
+    if r < 0 { return Err(__error(r)) }
+    Ok(raw)
+}
+fn __kind(stat: [i64; 18]) -> i64 {
+    stat[3] & 0xF000
+}
+fn file_info(path: str) -> Result<FileInfo, str> {
+    let link = __kind(__stat(path, 256)?) == 0xA000
+    let known = __stat(path, 0)
+    if link && known is Err(e) { return Err("the link leads nowhere: {e}") }
+    let s = known?
+    let changed = s[11] as f64 + s[12] as f64 / 1000000000.0
+    Ok(FileInfo { size: s[6], folder: __kind(s) == 0x4000, link: link, changed: changed, mode: s[3] & 0xFFF })
+}
+fn is_folder(path: str) -> bool {
+    __stat(path, 0) is Ok(s) && __kind(s) == 0x4000
+}
+
+// ---- folders ----
+
+/// Names and kinds: 4 a folder, 10 a link, 0 not known.
+fn __entries(path: str) -> Result<[(str, u8)], str> {
+    let folder = __stream(__open(path, 524288 + 65536), false)?
+    var room = ""
+    __grow_str(mut room, 32768)
+    var all: [(str, u8)] = []
+    while true {
+        let n = __syscall(217, folder.fd, __ptr(room), 32768)
+        if n < 0 { return Err(__error(n)) }
+        if n == 0 { break }
+        var at = __ptr(room)
+        let end = at + n
+        while at < end {
+            var k = 0
+            while __load::<u8>(at + 19 + k) != 0 { k += 1 }
+            var name = ""
+            __push_raw(mut name, at + 19, k)
+            if name != "." && name != ".." { push(mut all, (name, __load::<u8>(at + 18))) }
+            at += __load::<u16>(at + 16) as i64
+        }
+    }
+    sort_by(mut all, fn(a, b) { a.0 < b.0 })
+    Ok(all)
+}
+/// The names of everything in a folder, in order.
+fn list_folder(path: str) -> Result<[str], str> {
+    var names: [str] = []
+    for e in __entries(path)? { push(mut names, copy(e.0)) }
+    Ok(names)
+}
+/// The paths of all files in a folder and the folders inside it. Links are
+/// listed, but not followed. Folders inside that cannot be read are left out.
+fn walk(path: str) -> Result<[str], str> {
+    var found: [str] = []
+    var todo = [copy(path)]
+    while pop(mut todo) is Some(folder) {
+        let inside = __entries(folder)
+        if inside is Err(_) && folder != path { continue }
+        for e in inside? {
+            let p = path_join(folder, e.0)
+            let deeper = e.1 == 4 || e.1 == 0 && __stat(p, 256) is Ok(s) && __kind(s) == 0x4000
+            if deeper { push(mut todo, p) } else { push(mut found, p) }
+        }
+    }
+    sort(mut found)
+    Ok(found)
+}
+/// False if it was there already.
+fn make_folder(path: str) -> Result<bool, str> {
+    let r = __on_path(83, path, 511, 0)
+    if r == -17 && is_folder(path) { return Ok(false) }
+    __done(r)
+}
+/// Also makes the folders it is in.
+fn make_folders(path: str) -> Result<bool, str> {
+    if is_folder(path) { return Ok(false) }
+    let up = folder_of(path)
+    if up != path && up != "." { _ = make_folders(up)? }
+    make_folder(path)
+}
+fn __temp() -> str {
+    let name = if __os() == 2 { "TEMP=" } else { "TMPDIR=" }
+    // The arguments come before the environment, with an empty place between.
+    var at = __load::<i64>(__rt() + 24) + (__load::<i64>(__rt() + 16) + 1) * 8
+    while __load::<i64>(at) != 0 {
+        let s = __text_at(__load::<i64>(at))
+        if len(s) > len(name) && s[..len(name)] == name { return __bare(s[len(name)..]) }
+        at += 8
+    }
+    "/tmp"
+}
+/// Makes an empty folder that no other user can open, and gives its path. It is where the
+/// variable TMPDIR says, or in /tmp; on Windows, where that keeps such things.
+fn temp_folder() -> Result<str, str> {
+    let raw: [u64; 1] = [0]
+    let n = __syscall(318, __addr(raw), 8, 0)
+    if n < 0 { return Err(__error(n)) }
+    let path = "{__temp()}/claudium-{raw[0]:016x}"
+    let r = __on_path(83, path, 448, 0)
+    if r < 0 { return Err(__error(r)) }
+    Ok(path)
+}
+/// Only an empty one.
+fn remove_folder(path: str) -> Result<bool, str> {
+    __done(__on_path(84, path, 0, 0))
+}
+fn remove_file(path: str) -> Result<bool, str> {
+    __done(__on_path(87, path, 0, 0))
+}
+/// Gives a file or folder another name or place on the same disk. Replaces a
+/// file that has the new name.
+fn rename_file(from: str, to: str) -> Result<bool, str> {
+    if __find_byte(to, 0) >= 0 { return Err(__error(-22)) }
+    let new = "{to}\0"
+    __done(__on_path(82, from, __ptr(new), 0))
+}
+/// Copies contents and permissions. Replaces an existing file.
+fn copy_file(from: str, to: str) -> Result<i64, str> {
+    var input = open_file(from)?
+    let s = __stat(from, 0)?
+    if __kind(s) == 0x4000 { return Err(__error(-21)) }
+    // Opening the new file empties it, which must not happen to the old one.
+    if __stat(to, 0) is Ok(t) && t[0] == s[0] && t[1] == s[1] { return Err("both paths are the same file") }
+    // Nobody may open a new file who could not open the old one, not even meanwhile.
+    var output = __stream(__on_path(2, to, 524288 + 577, s[3] & 0x1FF), false)?
+    let r = __syscall(91, output.fd, s[3] & 0x1FF)
+    if r < 0 { return Err(__error(r)) }
+    var total = 0
+    while true {
+        let piece = read_some(mut input, 65536)?
+        if len(piece) == 0 { break }
+        total += write_text(mut output, piece)?
+    }
+    Ok(total)
+}
+fn current_folder() -> Result<str, str> {
+    var room = ""
+    __grow_str(mut room, 4096)
+    let n = __syscall(79, __ptr(room), 4096)
+    if n < 0 { return Err(__error(n)) }
+    __set_len(room, n - 1)
+    Ok(room)
+}
+
+// ---- paths ----
+
+fn path_join(a: str, b: str) -> str {
+    if len(a) == 0 || len(b) > 0 && b[0] == '/' { return copy(b) }
+    if a[len(a) - 1] == '/' { "{a}{b}" } else { "{a}/{b}" }
+}
+fn __last_slash(path: str) -> i64 {
+    for i in len(path)..0 by -1 { if path[i - 1] == '/' { return i - 1 } }
+    -1
+}
+fn __bare(path: str) -> str {
+    var n = len(path)
+    while n > 1 && path[n - 1] == '/' { n -= 1 }
+    copy(path[..n])
+}
+/// The part after the last `/`.
+fn file_name(path: str) -> str {
+    let p = __bare(path)
+    copy(p[__last_slash(p) + 1..])
+}
+/// The part before the last `/`; "." if there is none.
+fn folder_of(path: str) -> str {
+    let p = __bare(path)
+    let at = __last_slash(p)
+    if at < 0 { return "." }
+    __bare(p[..max(at, 1)])
+}
+/// The ending without its point: "gz" for "a.tar.gz", nothing for ".bashrc".
+fn extension(path: str) -> str {
+    let name = file_name(path)
+    for i in len(name) - 1..0 by -1 { if name[i] == '.' { return copy(name[i + 1..]) } }
+    ""
+}

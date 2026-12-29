@@ -1,0 +1,366 @@
+// Files, standard input and program arguments.
+
+/// The program's arguments, without its own name.
+fn args() -> [str] {
+    let n = __load::<i64>(__rt() + 16)
+    let v = __load::<i64>(__rt() + 24)
+    var out: [str] = []
+    for i in 1..n {
+        push(mut out, __text_at(__load::<i64>(v + i * 8)))
+    }
+    out
+}
+/// The text at an address, up to a zero byte.
+fn __text_at(p: i64) -> str {
+    var k = 0
+    while __load::<u8>(p + k) != 0 { k += 1 }
+    var s = ""
+    __push_raw(mut s, p, k)
+    s
+}
+fn __error(code: i64) -> str {
+    match 0 - code {
+        2 => "no such file or folder"
+        13 | 1 => "permission denied"
+        11 | 110 | 115 => "it took too long"
+        17 => "it already exists"
+        20 => "part of the path is not a folder"
+        21 => "it is a folder"
+        22 => "the name or value is not valid"
+        28 => "the disk is full"
+        32 | 104 => "the other side is gone"
+        39 => "the folder is not empty"
+        98 => "the address is already in use"
+        101 | 113 => "there is no way to reach it"
+        111 => "nothing is listening there"
+        _ => "system error {0 - code}"
+    }
+}
+fn __open(path: str, flags: i64) -> i64 {
+    __on_path(2, path, flags, 420)
+}
+/// Position of the first byte `c`, or -1.
+fn __find_byte(s: str, c: u8) -> i64 {
+    for i in 0..len(s) { if s[i] == c { return i } }
+    -1
+}
+/// A system call that takes a path first. The system would stop at a zero byte
+/// and use another file, so those are refused.
+fn __on_path(call: i64, path: str, a: i64, b: i64) -> i64 {
+    if __find_byte(path, 0) >= 0 { return -22 }
+    let p = "{path}\0"
+    __syscall(call, __ptr(p), a, b)
+}
+fn __read_all(fd: i64) -> Result<str, str> {
+    var s = ""
+    while true {
+        if __cap(s) - len(s) < 4096 { __grow_str(mut s, len(s) + 65536) }
+        let n = __syscall(0, fd, __ptr(s) + len(s), __cap(s) - len(s))
+        if n == -4 { continue }
+        if n < 0 { return Err(__error(n)) }
+        if n == 0 { break }
+        __set_len(s, len(s) + n)
+    }
+    Ok(s)
+}
+fn read_file(path: str) -> Result<str, str> {
+    let fd = __open(path, 524288)
+    if fd < 0 { return Err(__error(fd)) }
+    let r = __read_all(fd)
+    __syscall(3, fd)
+    r
+}
+fn __save(path: str, text: str, flags: i64) -> Result<i64, str> {
+    let fd = __open(path, flags)
+    if fd < 0 { return Err(__error(fd)) }
+    var done = 0
+    while done < len(text) {
+        let n = __syscall(1, fd, __ptr(text) + done, len(text) - done)
+        if n == -4 { continue }
+        if n < 0 {
+            __syscall(3, fd)
+            return Err(__error(n))
+        }
+        done += n
+    }
+    let c = __syscall(3, fd)
+    if c < 0 { return Err(__error(c)) }
+    Ok(done)
+}
+/// Creates or replaces the file; gives the number of bytes written.
+fn write_file(path: str, text: str) -> Result<i64, str> {
+    __save(path, text, 524288 + 577)
+}
+fn append_file(path: str, text: str) -> Result<i64, str> {
+    __save(path, text, 524288 + 1089)
+}
+fn file_exists(path: str) -> bool {
+    let fd = __open(path, 524288 + 2097152)
+    if fd >= 0 { __syscall(3, fd) }
+    fd >= 0
+}
+// ---- streams: a file or connection, piece by piece ----
+
+/// Closes by itself when it goes away. Reading goes through `buffer`, of which
+/// `at` bytes are used up. If `over` is there, everything goes through it:
+/// it gets 0 to read, 1 to write, 2 to end, or what `__move` says about 3 and 4, an
+/// address and a length, and the next two.
+/// No wait takes longer than `limit` seconds, unless that is 0.0. `patience` is how many
+/// seconds the other side may still keep us waiting altogether, see `__move`; 0.0 is
+/// no limit.
+struct Stream { fd: i64, socket: bool, limit: f64, patience: f64, buffer: str, at: i64, over: Option<fn(i64, i64, i64, f64, f64) -> Result<i64, str>>, drop __shut }
+
+fn __shut(mut s: Stream) {
+    if s.over is Some(f) { _ = f(2, 0, 0, s.limit, s.patience) }
+    __syscall(3, s.fd)
+}
+fn __stream(fd: i64, socket: bool) -> Result<Stream, str> {
+    if fd < 0 { return Err(__error(fd)) }
+    Ok(Stream { fd: fd, socket: socket, limit: 0.0, patience: 0.0, buffer: "", at: 0, over: None })
+}
+/// After this nothing can be read or written any more, and everybody hears why.
+fn __spoil(mut s: Stream, why: str) {
+    let reason = copy(why)
+    s.over = Some(fn(what: i64, p: i64, n: i64, limit: f64, patience: f64) -> Result<i64, str> { Err(copy(reason)) })
+    __set_len(s.buffer, 0)
+    s.at = 0
+}
+/// Reads (0) or writes (1) once, and gives the number of bytes. If there is a limit for
+/// it, waiting uses up patience, and every 1000 bytes bring back a second, up to `limit`.
+/// Otherwise somebody who sends one byte now and then could keep us busy forever.
+/// 3 writes as well, but if there is no room, it waits until there is some or there is
+/// something to read, and gives 0. 4 reads what is there, and gives -1 if that is nothing.
+fn __move(mut s: Stream, what: i64, p: i64, n: i64) -> Result<i64, str> {
+    let task = s.socket && s.over is None && __in_task()
+    var from = if s.patience != 0.0 && !task { __moment() } else { 0.0 }
+    while true {
+        // To a connection (44) or from it (45). Without 0x4000 one closed by the other side
+        // would end the program; 0x40 means not to wait inside of the system, so that the
+        // other tasks go on.
+        var k = if s.over is Some(f) { f(what, p, n, s.limit, s.patience)? } else if s.socket { __syscall(if what & 1 == 1 { 44 } else { 45 }, s.fd, p, n, if task || what > 2 { 0x4040 } else { 0x4000 }, 0, 0) } else { __syscall(what, s.fd, p, n) }
+        if k == -4 { continue }
+        if what == 4 && (k == -11 || k == -1 && s.over is Some(_)) { return Ok(-1) }
+        if k == -11 && (task || what == 3) {
+            if from == 0.0 && s.patience != 0.0 { from = __moment() }
+            if __await(s.fd, if what == 3 { 5 } else if what == 1 { 4 } else { 1 }, s.limit) {
+                if what != 3 { continue }
+                k = 0
+            }
+        }
+        if k < 0 { return Err(__error(k)) }
+        if s.patience != 0.0 {
+            // A task that did not have to wait has not looked at the clock.
+            let took = if from == 0.0 { 0.0 } else { __moment() - from }
+            s.patience = min(s.patience + k as f64 / 1000.0 - took, s.limit)
+            if s.patience <= 0.0 {
+                s.patience = -1.0
+                return Err(__error(-110))
+            }
+        }
+        return Ok(k)
+    }
+    Ok(0)
+}
+/// Time since some fixed moment, in seconds.
+fn __moment() -> f64 {
+    let t: [i64; 2] = [0; 2]
+    __syscall(228, 1, __addr(t))
+    t[0] as f64 + t[1] as f64 / 1000000000.0
+}
+fn open_file(path: str) -> Result<Stream, str> {
+    __stream(__open(path, 524288), false)
+}
+/// Creates the file, or empties it.
+fn create_file(path: str) -> Result<Stream, str> {
+    __stream(__open(path, 524288 + 577), false)
+}
+/// Everything written goes to the end of the file.
+fn extend_file(path: str) -> Result<Stream, str> {
+    __stream(__open(path, 524288 + 1089), false)
+}
+/// Reads more into the buffer. False at the end.
+fn __fill(mut s: Stream) -> Result<bool, str> { Ok(__more_in(mut s, 0)? > 0) }
+/// The same with 0 or 4 for `__move`, and it gives what that gives.
+fn __more_in(mut s: Stream, what: i64) -> Result<i64, str> {
+    if s.at > 0 {
+        let left = len(s.buffer) - s.at
+        __memmove(__ptr(s.buffer), __ptr(s.buffer) + s.at, left)
+        __set_len(s.buffer, left)
+        s.at = 0
+    }
+    let old = len(s.buffer)
+    if __cap(s.buffer) - old < 32768 { __grow_str(mut s.buffer, old + 65536) }
+    let (p, room) = (__ptr(s.buffer) + old, __cap(s.buffer) - old)
+    let n = __move(mut s, what, p, room)?
+    __set_len(s.buffer, old + max(n, 0))
+    Ok(n)
+}
+/// Waits until a connection can be read (1), written (4), or either (5). False if that takes
+/// longer than this many seconds; 0.0 is no limit.
+fn __await(fd: i64, events: i64, seconds: f64) -> bool {
+    if __in_task() { return __park(fd, events, seconds) }
+    if __os() == 2 { return __syscall(1008, fd, events, (seconds * 1000000.0) as i64) != 0 }
+    let one: [i64; 1] = [fd | events << 32]
+    __syscall(7, __addr(one), 1, if seconds == 0.0 { -1 } else { (seconds * 1000.0) as i64 + 1 }) != 0
+}
+fn __use(mut s: Stream, n: i64) -> str {
+    let piece = copy(s.buffer[s.at..s.at + n])
+    s.at += n
+    piece
+}
+/// What there is, at most `most` bytes, waiting only if there is nothing yet.
+/// Empty at the end.
+fn read_some(mut s: Stream, most: i64) -> Result<str, str> {
+    if most <= 0 { panic("read_some needs a number above zero, found {most}") }
+    if s.at == len(s.buffer) { _ = __fill(mut s)? }
+    let n = min(most, len(s.buffer) - s.at)
+    Ok(__use(mut s, n))
+}
+/// Exactly `n` bytes, or fewer if the end comes first.
+fn read_bytes(mut s: Stream, n: i64) -> Result<str, str> {
+    while len(s.buffer) - s.at < n {
+        if !__fill(mut s)? { break }
+    }
+    let have = min(max(n, 0), len(s.buffer) - s.at)
+    Ok(__use(mut s, have))
+}
+fn read_rest(mut s: Stream) -> Result<str, str> {
+    while __fill(mut s)? {}
+    let n = len(s.buffer) - s.at
+    Ok(__use(mut s, n))
+}
+/// The next line without its line break. None at the end.
+fn next_line(mut s: Stream) -> Result<Option<str>, str> {
+    var seen = 0
+    while true {
+        let n = len(s.buffer) - s.at
+        for i in seen..n {
+            if s.buffer[s.at + i] == '\n' {
+                var line = __use(mut s, i)
+                s.at += 1
+                if i > 0 && line[i - 1] == '\r' { __set_len(line, i - 1) }
+                return Ok(Some(line))
+            }
+        }
+        seen = n
+        // So that nobody can fill the memory from the other end of a connection.
+        if n > 268435456 { return Err("a line is longer than 256 MB") }
+        if !__fill(mut s)? {
+            return Ok(if n == 0 { None } else { Some(__use(mut s, n)) })
+        }
+    }
+    Ok(None)
+}
+/// Writes all of it, and gives the number of bytes.
+fn write_text(mut s: Stream, text: str) -> Result<i64, str> {
+    var done = 0
+    while done < len(text) {
+        done += __move(mut s, 1, __ptr(text) + done, len(text) - done)?
+    }
+    Ok(done)
+}
+/// Like `write_text`, for two sides that may both write at the same time. If the other one
+/// takes no more for now, this reads what it sent, up to 2 MB, into the buffer. Else both
+/// could wait for each other forever.
+fn __write_and_read(mut s: Stream, text: str) -> Result<i64, str> {
+    var (done, open) = (0, s.socket)
+    while done < len(text) {
+        let n = __move(mut s, if open && len(s.buffer) - s.at < 2097152 { 3 } else { 1 }, __ptr(text) + done, len(text) - done)?
+        done += n
+        // At its end there is always "something to read".
+        if n == 0 { open = __more_in(mut s, 4)? != 0 }
+    }
+    Ok(done)
+}
+/// Goes on reading or writing at this byte of a file.
+fn move_to(mut s: Stream, position: i64) -> Result<i64, str> {
+    let p = __syscall(8, s.fd, position, 0)
+    if p < 0 { return Err(__error(p)) }
+    __set_len(s.buffer, 0)
+    s.at = 0
+    Ok(p)
+}
+/// Writing to a pipe or connection nobody reads would end the program with a
+/// signal. Between these two it is an ordinary error instead.
+fn __calm() -> u64 {
+    var old: [u64; 1] = [0]
+    let pipe: [u64; 1] = [4096]
+    __syscall(14, 0, __addr(pipe), __addr(old), 8)
+    old[0]
+}
+fn __calm_end(old: u64) {
+    if old & 4096 != 0 { return }
+    let pipe: [u64; 1] = [4096]
+    let now: [i64; 2] = [0; 2]
+    while __syscall(128, __addr(pipe), 0, __addr(now), 8) > 0 {}
+    let back: [u64; 1] = [old]
+    __syscall(14, 2, __addr(back), 0, 8)
+}
+
+// ---- standard input ----
+
+/// Reads up to `n` bytes of standard input. 0 at the end, or if there is none.
+fn __read_in(to: i64, n: i64) -> i64 {
+    while true {
+        let k = __syscall(0, 0, to, n)
+        // Closed on purpose, or a terminal that is gone.
+        if k >= 0 || k == -9 || k == -5 { return max(k, 0) }
+        if k == -11 {
+            // Set by someone else not to wait, so wait here until something comes (1).
+            let some: [i64; 1] = [1 << 32]
+            __syscall(7, __addr(some), 1, -1)
+        } else if k != -4 { panic("cannot read standard input: {__error(k)}") }
+    }
+    0
+}
+/// The next line of standard input without its line break; None at the end.
+fn read_line() -> Option<str> {
+    if __threads() { __lock(__rt() + __AT_IN_LOCK) }
+    let line = __next_line()
+    if __threads() { __unlock(__rt() + __AT_IN_LOCK) }
+    line
+}
+fn __next_line() -> Option<str> {
+    let rt = __rt()
+    var line = ""
+    var any = false
+    while true {
+        var at = __load::<i64>(rt + __AT_IN_AT)
+        if at == __load::<i64>(rt + __AT_IN_END) {
+            flush()
+            let n = __read_in(rt + __AT_IN, 32768)
+            if n == 0 { return if any { Some(line) } else { None } }
+            __store(rt + __AT_IN_END, n)
+            at = 0
+        }
+        let n = __load::<i64>(rt + __AT_IN_END)
+        let from = at
+        while at < n && __load::<u8>(rt + __AT_IN + at) != '\n' { at += 1 }
+        any = true
+        __push_raw(mut line, rt + __AT_IN + from, at - from)
+        if at < n {
+            __store(rt + __AT_IN_AT, at + 1)
+            if len(line) > 0 && line[len(line) - 1] == '\r' { __set_len(line, len(line) - 1) }
+            return Some(line)
+        }
+        __store(rt + __AT_IN_AT, at)
+    }
+    None
+}
+/// Everything left on standard input.
+fn read_input() -> str {
+    let rt = __rt()
+    if __threads() { __lock(rt + __AT_IN_LOCK) }
+    var s = ""
+    let at = __load::<i64>(rt + __AT_IN_AT)
+    __push_raw(mut s, rt + __AT_IN + at, __load::<i64>(rt + __AT_IN_END) - at)
+    __store(rt + __AT_IN_AT, __load::<i64>(rt + __AT_IN_END))
+    while true {
+        if __cap(s) - len(s) < 4096 { __grow_str(mut s, len(s) + 65536) }
+        let n = __read_in(__ptr(s) + len(s), __cap(s) - len(s))
+        if n == 0 { break }
+        __set_len(s, len(s) + n)
+    }
+    if __threads() { __unlock(rt + __AT_IN_LOCK) }
+    s
+}

@@ -1,0 +1,51 @@
+//> Big { a: 4.5, b: 2.0, c: 3.0, d: 7 }
+//> 362.0 Mix { n: 42, x: 2.5 }
+//> V3 { x: 2.5, y: 5.0, z: 7.5 } Tiny { a: -5, b: 600 }
+//> 527
+//> 10.5 Div { quot: 3, rem: 2 } Complex { re: 0.0, im: 2.0 }
+//> 2.5 0
+//> 194.0 Four { all: [1.0, 3.0, 5.0, 7.0] }
+//> -5296 -3 -56
+struct Big { a: f64, b: f64, c: f64, d: i32 }
+struct Mix { n: i64, x: f64 }
+struct V3 { x: f32, y: f32, z: f32 }
+struct Tiny { a: i8, b: i16 }
+struct Two { p: i64, q: i64 }
+struct Div { quot: i32, rem: i32 }
+struct Four { all: [f32; 4] }
+struct Complex { re: f64, im: f64 }
+union Number { i: i32, f: f32, d: f64 }
+extern "./libvalues.so" {
+    fn big(move b: Big, k: i32) -> Big
+    fn take(p: f64, move b: Big, move m: Mix, move v: V3, move t: Tiny) -> f64
+    fn mix(move m: Mix) -> Mix
+    fn v3(move v: V3, k: f32) -> V3
+    fn tiny(move t: Tiny) -> Tiny
+    fn late(a: i64, b: i64, c: i64, d: i64, e: i64, move m: Mix, move s: Two, f: i64) -> i64
+    fn sums(n: i32, ...) -> f64
+    fn any(move a: Number) -> Number
+    fn split(a: i32, b: i32) -> Div
+    fn root(move z: Complex) -> Complex
+    fn fours(move a: Four, move b: Four, move c: Four) -> f64
+    fn four(move a: Four) -> Four
+    fn wide(a: i8, b: i16, c: u8, d: u16) -> i32
+    fn late_small(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i8, h: i16) -> i32
+    fn ask(f: fn(i16) -> i8, x: i16) -> i32
+}
+fn main() {
+    let b = Big { a: 1.5, b: 2.0, c: 3.0, d: 4 }
+    let m = Mix { n: 41, x: 5.0 }
+    print(big(b, 3))
+    print("{take(0.5, b, m, V3 { x: 1, y: 2, z: 3 }, Tiny { a: -1, b: 300 })} {mix(m)}")
+    print("{v3(V3 { x: 1, y: 2, z: 3 }, 2.5)} {tiny(Tiny { a: 5, b: -600 })}")
+    print(late(1, 2, 3, 4, 5, m, Two { p: 6, q: 7 }, 8))
+    print("{sums(4, 1, 2.5, 3, 4.0)} {split(17, 5)} {root(Complex { re: -4.0, im: 0.0 })}")
+    let n = any(Number { d: 1.25 })
+    unsafe { print("{n.d} {any(Number { d: 0.0 }).i}") }
+    // Seven registers for floats are not enough for three of these.
+    let f = Four { all: [1.0, 2.0, 3.0, 4.0] }
+    print("{fours(f, f, Four { all: [0.5; 4] })} {four(f)}")
+    // What does not fit is cut off, and the sign comes back.
+    let n = 200
+    print("{wide(n as i8, (n * 300) as i16, (n * 300) as u8, (n + 65536) as u16)} {late_small(0, 0, 0, 0, 0, 0, -1, -2)} {ask(fn(x) { x as i8 }, 200)}")
+}

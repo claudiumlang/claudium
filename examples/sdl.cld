@@ -1,0 +1,64 @@
+// The part of SDL3 the examples use, and small helpers around it.
+extern "SDL3" {
+    fn SDL_Init(flags: u32) -> bool
+    fn SDL_Quit()
+    fn SDL_GetError() -> ptr
+    fn SDL_CreateWindowAndRenderer(title: str, w: i32, h: i32, flags: u64, mut window: ptr, mut renderer: ptr) -> bool
+    fn SDL_SetRenderVSync(renderer: ptr, vsync: i32) -> bool
+    fn SDL_PollEvent(mut event: Event) -> bool
+    fn SDL_GetKeyboardState(count: ptr) -> ptr
+    fn SDL_SetRenderDrawColor(renderer: ptr, r: u8, g: u8, b: u8, a: u8) -> bool
+    fn SDL_RenderClear(renderer: ptr) -> bool
+    fn SDL_RenderFillRect(renderer: ptr, rect: Rect) -> bool
+    fn SDL_RenderDebugText(renderer: ptr, x: f32, y: f32, text: str) -> bool
+    fn SDL_RenderPresent(renderer: ptr) -> bool
+}
+extern "c" {
+    fn puts(text: ptr) -> i32
+}
+
+const INIT_VIDEO: u32 = 32
+const EVENT_QUIT: u32 = 256
+const EVENT_KEY_DOWN: u32 = 768
+const EVENT_KEY_UP: u32 = 769
+const KEY_ESCAPE: u32 = 41
+const KEY_SPACE: u32 = 44
+const KEY_RIGHT: u32 = 79
+const KEY_LEFT: u32 = 80
+
+struct Rect { x: f32, y: f32, w: f32, h: f32 }
+
+// SDL_Event is 128 bytes; this names the fields of a key event.
+struct Event {
+    kind: u32
+    reserved: u32
+    time: u64
+    window: u32
+    keyboard: u32
+    key: u32
+    rest: [u32; 25]
+}
+
+struct Screen { window: ptr, renderer: ptr }
+
+fn open_screen(title: str, w: i32, h: i32) -> Screen {
+    var s = Screen { window: null, renderer: null }
+    if !SDL_Init(INIT_VIDEO) || !SDL_CreateWindowAndRenderer(title, w, h, 0, mut s.window, mut s.renderer) {
+        _ = puts(SDL_GetError())
+        exit(1)
+    }
+    _ = SDL_SetRenderVSync(s.renderer, 1)
+    s
+}
+fn no_event() -> Event {
+    Event { kind: 0, reserved: 0, time: 0, window: 0, keyboard: 0, key: 0, rest: [0; 25] }
+}
+fn color(s: Screen, r: u8, g: u8, b: u8) {
+    _ = SDL_SetRenderDrawColor(s.renderer, r, g, b, 255)
+}
+fn fill(s: Screen, x: f32, y: f32, w: f32, h: f32) {
+    _ = SDL_RenderFillRect(s.renderer, Rect { x: x, y: y, w: w, h: h })
+}
+fn text(s: Screen, x: f32, y: f32, words: str) {
+    _ = SDL_RenderDebugText(s.renderer, x, y, words)
+}

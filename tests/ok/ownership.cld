@@ -1,0 +1,168 @@
+// Every value is freed exactly once, whatever path the program takes.
+struct Pet { name: str, tags: [str] }
+enum Node {
+    Leaf(str)
+    Pair([Node])
+    Nothing
+}
+fn pet(name: str) -> Pet { Pet { name: copy(name), tags: ["{name}-1", "{name}-2"] } }
+fn eat(move p: Pet) -> str { p.name }
+fn maybe(yes: bool) {
+    let p = pet("maybe")
+    if yes { print(eat(p)) }
+}
+fn early(n: i64) -> str {
+    let a = pet("a{n}")
+    for i in 0..5 {
+        let b = pet("b{i}")
+        if i == n { return b.name }
+        if i == 3 { break }
+        if i % 2 == 0 { continue }
+        let c = pet("c")
+    }
+    a.name
+}
+fn first(xs: [str]) -> Option<str> {
+    let s = "tmp{len(xs)}"
+    if len(xs) == 0 { return None }
+    Some(copy(xs[0]))
+}
+fn both(xs: [str], ys: [str]) -> Option<str> {
+    let a = "x{len(ys)}"
+    let b = first(xs)?
+    let c = first(ys)?
+    Some(a + b + c)
+}
+fn depth(n: Node) -> i64 {
+    match n {
+        Leaf(s) => len(s)
+        Pair(kids) => {
+            var most = 0
+            for k in kids { most = max(most, depth(k)) }
+            most + 1
+        }
+        Nothing => 0
+    }
+}
+fn grow(mut xs: [str], s: str) {
+    push(mut xs, copy(s))
+    xs[0] = "changed"
+}
+fn swap_in(mut p: Pet, move name: str) -> str { replace(mut p.name, name) }
+
+fn grow_long(mut xs: [str]) -> i64 {
+    for i in 0..50 { push(mut xs, "more {i}") }
+    xs[0] = "replaced {len(xs)}"
+    len(xs)
+}
+fn show(a: str, n: i64, all: [str]) -> str { "{a} {n} {len(all)}" }
+
+struct World { xs: [i64], total: i64, names: [Pet] }
+fn add_both(mut a: str, mut b: [str], c: str) { a = a + c; push(mut b, copy(c)) }
+
+fn char_of(s: str) -> str { "{len(s)}" }
+fn main() {
+    // Different fields can be used side by side, even while one is being changed.
+    var w = World { xs: [1, 2, 3], total: 0, names: [pet("k")] }
+    for x in w.xs { w.total += x }
+    for mut x in w.xs { x += w.total }
+    add_both(mut w.names[0].name, mut w.names[0].tags, "+")
+    print(w)
+    // Borrowed arguments are looked up after all others are worked out.
+    var log = ["start"]
+    print(show(log[0], grow_long(mut log), log))
+    maybe(true)
+    maybe(false)
+    print("{early(0)} {early(1)} {early(9)}")
+    print("{both(["p"], ["q"])} {both([], ["q"])} {both(["p"], [])}")
+    var p = pet("old")
+    print(swap_in(mut p, "new"))
+    p.tags[1] = "z"
+    p.name = p.name + "er"
+    print(p)
+    var ps = [pet("x"), pet("y"), pet("z")]
+    print(remove(mut ps, 1).name)
+    insert(mut ps, 0, pet("w"))
+    print(swap_remove(mut ps, 0).tags)
+    ps[0].name = "again"
+    truncate(mut ps, 1)
+    print(ps)
+    clear(mut ps)
+    var names = ["one"]
+    for i in 0..20 { grow(mut names, "n{i}") }
+    print("{len(names)} {names[0]} {names[20]}")
+    let tree = Pair([Leaf("abc"), Pair([Leaf("defgh"), Nothing]), Nothing])
+    print("{depth(tree)} {tree}")
+    let again = copy(tree)
+    let taken = move tree
+    print(again == taken)
+    // Match that takes the value apart.
+    match move taken {
+        Pair(kids) => print(len(kids))
+        _ => print("no")
+    }
+    var o = Some("inside")
+    match mut o {
+        Some(s) => s = s + "!"
+        None => {}
+    }
+    print(o)
+    o = None
+    let v = [Some("a"), None, Some("b")]
+    for x in v {
+        match x {
+            Some(s) => write("{s} ")
+            None => write("- ")
+        }
+    }
+    print("|")
+    let table = [["a", "b"], ["c"], []]
+    print("{table} {copy(table) == table}")
+    var s = "text"
+    s = "{s}{s}"
+    s += "!"
+    print(s)
+    s = s + "{s}{len(s)}"
+    s = s + s
+    s += "{len(s)}" + s[0..1]
+    s = s + "." + char_of(s)
+    print(s)
+    s = "texttext!"
+    let t = if len(s) > 3 { move s } else { "short" }
+    print(t)
+    _ = pet("dropped")
+    let u = unwrap(first(["found"]))
+    print(unwrap_or(first([]), "default") + u)
+    var parts = pet("parts")
+    let tags = parts.tags
+    parts.tags = ["new"]
+    print("{tags} {parts}")
+    let r: Result<i64, str> = Err("bad" + "ness")
+    match r {
+        Ok(n) => print(n)
+        Err(e) => print(e)
+    }
+}
+//> World { xs: [7, 8, 9], total: 6, names: [Pet { name: "k+", tags: ["k-1", "k-2", "+"] }] }
+//> replaced 51 51 51
+//> maybe
+//> b0 b1 a9
+//> Some("x1pq") None None
+//> old
+//> Pet { name: "newer", tags: ["old-1", "z"] }
+//> y
+//> ["w-1", "w-2"]
+//> [Pet { name: "again", tags: ["z-1", "z-2"] }]
+//> 21 changed n19
+//> 7 Pair([Leaf("abc"), Pair([Leaf("defgh"), Nothing]), Nothing])
+//> true
+//> 3
+//> Some("inside!")
+//> a - b |
+//> [["a", "b"], ["c"], []] true
+//> texttext!
+//> texttext!texttext!9texttext!texttext!938t.41
+//> texttext!
+//> defaultfound
+//> ["parts-1", "parts-2"] Pet { name: "parts", tags: ["new"] }
+//> badness

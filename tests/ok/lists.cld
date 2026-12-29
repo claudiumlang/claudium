@@ -1,0 +1,140 @@
+// Lists of every layout, `soa` lists, sorting, and the fixed-order sums.
+import "std/random"
+struct Ball { x: f32, y: f64, hits: i32, on: bool }
+struct Row { id: i64, name: str }
+
+fn total(xs: [Ball]) -> f64 {
+    var t = 0.0
+    for b in xs { t += b.y }
+    t
+}
+fn push_apart(mut xs: [Ball]) {
+    for mut b in xs { b.x += 1.0; b.hits += 1 }
+}
+fn by_y(a: Ball, b: Ball) -> bool { a.y < b.y }
+fn by_name(a: Row, b: Row) -> bool { a.name < b.name }
+fn down(a: i64, b: i64) -> bool { a > b }
+fn always(a: i64, b: i64) -> bool { true }
+fn sorted(xs: [i64]) -> bool {
+    for i in 1..len(xs) { if xs[i - 1] > xs[i] { return false } }
+    true
+}
+fn ball(i: i64) -> Ball { Ball { x: i as f32, y: (i * i) as f64, hits: 0, on: i % 2 == 0 } }
+
+fn main() {
+    var s: soa [Ball] = []
+    var a: [Ball] = []
+    for i in 0..30 { push(mut s, ball(i)); push(mut a, ball(i)) }
+    push_apart(mut s)
+    push_apart(mut a)
+    print("{total(s) == total(a)} {total(s)} {s[29]} {len(s)}")
+    s[3].y = -1.0
+    s[4] = ball(100)
+    sort_by(mut s, by_y)
+    print("{s[0].x} {s[29].x} {s[28].hits}")
+    print("{remove(mut s, 0)} {pop(mut s)}")
+    insert(mut s, 1, ball(7))
+    swap(mut s, 0, 1)
+    reverse(mut s)
+    truncate(mut s, 2)
+    let c = copy(s)
+    print("{c} {c == s}")
+    clear(mut s)
+    print(s)
+
+    var rows: [Row] = []
+    for i in 0..100 { push(mut rows, Row { id: i, name: "r{(i * 37) % 100}" }) }
+    sort_by(mut rows, by_name)
+    print("{rows[0]} {rows[99]}")
+
+    var r = rng(7)
+    var ok = 0
+    for n in 0..60 {
+        var xs: [i64] = []
+        for i in 0..n * n { push(mut xs, below(mut r, 1 + n * 3)) }
+        let before = sum(xs)
+        sort(mut xs)
+        if sorted(xs) && sum(xs) == before { ok += 1 }
+        sort(mut xs)
+        reverse(mut xs)
+        sort(mut xs)
+        if sorted(xs) && sum(xs) == before { ok += 1 }
+    }
+    print(ok)
+    var d = [3, 1, 2]
+    sort_by(mut d, down)
+    print(d)
+    // A nonsense order must still finish and lose nothing.
+    var w = list(1000, 1)
+    sort_by(mut w, always)
+    print(sum(w))
+    var words = ["pear", "apple", "fig", ""]
+    sort(mut words)
+    print(words)
+
+    for n in [0, 1, 15, 16, 17, 100] {
+        var f: [f64] = []
+        var g: [f32] = []
+        for i in 0..n { push(mut f, i as f64 + 0.5); push(mut g, i as f32) }
+        write("{sum(f)} {dot(f, f)} {sum(g)}; ")
+    }
+    print("|")
+    var bytes: [u8] = [200, 100]
+    print("{sum(bytes)} {bytes}")
+    print("{index_of([4, 5, 6], 5)} {contains(["a"], "b")} {list(3, "x")}")
+    var e = [1, 2]
+    extend(mut e, [3, 4])
+    print(e)
+    var none: [str] = []
+    print("{pop(mut none)} {none}")
+    var many: [[i64]] = []
+    for i in 0..3 { push(mut many, list(i, i)) }
+    many[1][0] = 9
+    push(mut many[0], 5)
+    print(many)
+    // Large lists use their own pages.
+    var big: [i64] = []
+    for i in 0..400000 { push(mut big, i) }
+    print("{big[399999]} {sum(big)}")
+    // Copies around the size from which on they go past the cache, also onto themselves.
+    var same = 0
+    for n in [98303, 98304, 98305, 100001, 399999] {
+        var b = copy(big[1..n])
+        if b == big[1..n] { same += 1 }
+        insert(mut b, 0, 0)
+        if b == big[..n] && b != big[1..n + 1] { same += 1 }
+        if remove(mut b, 0) == 0 && b == big[1..n] { same += 1 }
+        b[n - 3] = -1
+        if b != big[1..n] { same += 1 }
+    }
+    print(same)
+    var text = ""
+    for i in 0..300000 { push_byte(mut text, 'a') }
+    print(len(text))
+    let nothing: Option<i64> = None
+    var room: [i64] = [7]
+    reserve(mut room, 1000)
+    let at = address(room)
+    for i in 0..999 { push(mut room, i) }
+    print("{address(room) == at} {room[0]} {len(room)} {ok_or(Some(1), "none")} {ok_or(nothing, "none")}")
+}
+//> true 8555.0 Ball { x: 30.0, y: 841.0, hits: 1, on: false } 30
+//> 4.0 100.0 1
+//> Ball { x: 4.0, y: -1.0, hits: 1, on: false } Some(Ball { x: 100.0, y: 10000.0, hits: 0, on: true })
+//> [Ball { x: 30.0, y: 841.0, hits: 1, on: false }, Ball { x: 29.0, y: 784.0, hits: 1, on: true }] true
+//> []
+//> Row { id: 0, name: "r0" } Row { id: 27, name: "r99" }
+//> 120
+//> [3, 2, 1]
+//> 1000
+//> ["", "apple", "fig", "pear"]
+//> 0.0 0.0 0.0; 0.5 0.25 0.0; 112.5 1123.75 105.0; 128.0 1364.0 120.0; 144.5 1636.25 136.0; 5000.0 333325.0 4950.0; |
+//> 44 [200, 100]
+//> Some(1) false ["x", "x", "x"]
+//> [1, 2, 3, 4]
+//> None []
+//> [[5], [9], [2, 2]]
+//> 399999 79999800000
+//> 20
+//> 300000
+//> true 7 1000 Ok(1) Err("none")

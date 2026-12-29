@@ -1,0 +1,245 @@
+//> ok
+//skip wasm
+// A server and a client of "std/http", and what each must refuse.
+import "std/gzip"
+import "std/http"
+import "std/net"
+import "std/io"
+import "std/text"
+import "std/thread"
+import "std/time"
+
+fn check(ok: bool, what: str) { if !ok { panic(what) } }
+fn page(r: Request) -> Response {
+    if r.path == "/echo" { return response(200, "text/plain", "{r.method} {r.query} {len(r.body)} {r.body}") }
+    if r.path == "/old" { return Response { status: 302, headers: [("Location", "new/place?a=b")], body: "" } }
+    if r.path == "/new/place" { return response(200, "text/plain", "moved {r.query}") }
+    if r.path == "/loop" { return Response { status: 301, headers: [("Location", "/loop")], body: "" } }
+    if r.path == "/bad" { return Response { status: 200, headers: [("X", "a\r\nSet-Cookie: b")], body: "" } }
+    if r.path == "/closing" { return Response { status: 200, headers: [("Connection", "close")], body: "x" } }
+    if r.path == "/host" { return response(200, "text/plain", "{r.query} {header(r.headers, "Host")}") }
+    if r.path == "/many" { return zipped(r, response(200, "text/plain", repeat("many words ", 1000))) }
+    if r.path == "/none" { return Response { status: 204, headers: [], body: "" } }
+    response(404, "text/plain", "nothing")
+}
+/// What a server sends back for exactly these bytes, and what it says itself.
+fn raw(sent: str) -> (str, Result<i64, str>) {
+    let l = unwrap(listen("127.0.0.1", 0))
+    let port = port_of(l)
+    let t = spawn(fn() {
+        var (c, _) = unwrap(accept(l))
+        wait_at_most(mut c, 5.0)
+        serve_connection(mut c, 100, page)
+    })
+    var c = unwrap(connect("127.0.0.1", port, 5.0))
+    _ = unwrap(write_text(mut c, sent))
+    end_writing(mut c)
+    let back = if read_rest(mut c) is Ok(b) { b } else { "" }
+    (back, wait(t))
+}
+fn all_of(sent: str) -> str {
+    let (back, _) = raw(sent)
+    back
+}
+fn status(sent: str) -> str {
+    let (back, _) = raw(sent)
+    if len(back) < 12 { "none" } else { copy(back[9..12]) }
+}
+/// What a client makes of exactly this answer.
+fn answer(sent: str, method: str) -> Result<Response, str> {
+    let l = unwrap(listen("127.0.0.1", 0))
+    let port = port_of(l)
+    let text = copy(sent)
+    let t = spawn(fn() {
+        var (c, _) = unwrap(accept(l))
+        _ = next_line(mut c)
+        _ = write_text(mut c, text)
+        end_writing(mut c)
+        _ = read_rest(mut c)
+        0
+    })
+    let r = request_url(method, "http://127.0.0.1:{port}/", [], "", 5.0)
+    _ = wait(t)
+    r
+}
+fn body(sent: str) -> str { match answer(sent, "GET") { Ok(r) => copy(r.body), Err(e) => "! {e}" } }
+
+/// The head of what the server sends to someone who accepts this.
+fn head_for(accept: str) -> str {
+    let back = all_of("GET /many HTTP/1.1\r\nHost: a\r\nAccept-Encoding: {accept}\r\nConnection: close\r\n\r\n")
+    copy(back[..unwrap(find(back, "\r\n\r\n"))])
+}
+fn main() {
+    let many = repeat("many words ", 1000)
+    for yes in ["gzip", "br, GZIP", "deflate , gzip;q=0.5"] { check(has(head_for(yes), "Content-Encoding: gzip") && has(head_for(yes), "Vary: Accept-Encoding"), yes) }
+    for no in ["", "br", "gzip;q=0", "br, gzip; q=0.000", "xgzip"] { check(!has(head_for(no), "Content-Encoding") && has(head_for(no), "Vary: Accept-Encoding"), "not for {no}") }
+    let small = gzip(many)
+    let zip = answer("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nX-A: b\r\nContent-Length: {len(small)}\r\n\r\n{small}", "GET")
+    check(zip == Ok(Response { status: 200, headers: [("X-A", "b")], body: copy(many) }), "compressed answer")
+    check(answer("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\n\r\nabcd", "GET") is Err(_), "not really compressed")
+    check(answer("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 40\r\n\r\n", "HEAD") is Ok(_), "only the head of a compressed answer")
+    let jar = [("Accept", "a=1"), ("Cookie", "a=2; ab=3;c=x=y"), ("cookie", "d=")]
+    check(cookie(jar, "a") == Some("2") && cookie(jar, "ab") == Some("3") && cookie(jar, "c") == Some("x=y") && cookie(jar, "d") == Some("") && cookie(jar, "b") == None, "cookies")
+    let l = unwrap(listen("127.0.0.1", 0))
+    let at = "http://127.0.0.1:{port_of(l)}"
+    let server = spawn(fn() {
+        for _ in 0..9 {
+            var (c, _) = unwrap(accept(l))
+            wait_at_most(mut c, 5.0)
+            _ = serve_connection(mut c, 300000, page)
+        }
+        0
+    })
+    let r = unwrap(fetch("{at}/echo?q=1 2#part", 5.0))
+    check(r.status == 200 && r.body == "GET q=1%202 0 " && header(r.headers, "content-TYPE") == Some("text/plain"), "get")
+    let big = repeat("0123456789", 25000)
+    check(unwrap(request_url("POST", "{at}/echo", [("X-Own", "yes")], big, 5.0)).body == "POST  250000 {big}", "post")
+    check(unwrap(fetch("{at}/old", 5.0)).body == "moved a=b", "redirect")
+    check(unwrap(fetch("{at}/many", 5.0)).body == many, "compressed on the way")
+    check(unwrap(fetch("{at}/missing", 5.0)).status == 404, "missing")
+    check(unwrap(fetch("{at}/none", 5.0)).body == "", "no content")
+    // One connection for several.
+    var s = unwrap(connect("127.0.0.1", port_of_url(at), 5.0))
+    for i in 0..3 {
+        let q = Request { method: if i == 1 { "HEAD" } else { "GET" }, path: "/echo", query: "{i}", headers: [], body: "" }
+        check(unwrap(send_request(mut s, "x", q)).body == (if i == 1 { "" } else { "GET {i} 0 " }), "again")
+    }
+    let wrong = Request { method: "GET", path: "/a b", query: "", headers: [], body: "" }
+    check(send_request(mut s, "x", wrong) is Err(_), "space in a path")
+    let split_it = Request { method: "GET", path: "/", query: "", headers: [("A", "b\r\nC: d")], body: "" }
+    check(send_request(mut s, "x", split_it) is Err(_), "line break in a header")
+    let twice = Request { method: "GET", path: "/", query: "", headers: [("host", "y")], body: "" }
+    check(send_request(mut s, "x", twice) is Err(_), "two hosts")
+    drop(s)
+    check(unwrap(fetch("{at}/bad", 5.0)).status == 500, "line break in an answer")
+    _ = wait(server)
+
+    let h = "Host: x\r\n"
+    check(status("GET /echo HTTP/1.1\r\n{h}\r\n") == "200", "plain")
+    check(status("GET /echo HTTP/1.1\r\n\r\n") == "400" && status("GET /echo HTTP/1.1\r\n{h}{h}\r\n") == "400", "host")
+    check(status("GET /echo HTTP/1.0\r\n\r\n") == "200" && status("GET /echo HTTP/2.0\r\n{h}\r\n") == "505", "version")
+    check(status("POST /echo HTTP/1.1\r\n{h}Content-Length: 3\r\nContent-Length: 3\r\n\r\nabc") == "400", "two lengths")
+    check(status("POST /echo HTTP/1.1\r\n{h}Content-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n") == "400", "length and chunks")
+    for n in ["+3", "-1", "0x3", "3 3", "", "99999999999999999999"] {
+        check(status("POST /echo HTTP/1.1\r\n{h}Content-Length: {n}\r\n\r\nabc") == "400", "length {n}")
+    }
+    check(status("POST /echo HTTP/1.1\r\n{h}Content-Length: 101\r\n\r\n") == "413", "too much")
+    check(status("POST /echo HTTP/1.1\r\n{h}Transfer-Encoding: gzip\r\n\r\n") == "400", "coding")
+    for line in ["A : b", " A: b", "A", "A\nB: c", "A: b\rC: d", "A: b\0"] { check(status("GET / HTTP/1.1\r\n{h}{line}\r\n\r\n") == "400", "header {line}") }
+    check(status("GET  / HTTP/1.1\r\n{h}\r\n") == "400" && status("GET /\r\n{h}\r\n") == "400", "first line")
+    check(status("GET / HTTP/1.1\r\n{h}A: {repeat("x", 70000)}\r\n\r\n") == "431", "long header")
+    let (back, count) = raw("POST /echo HTTP/1.1\r\n{h}Transfer-Encoding: Chunked\r\n\r\n3;x=y\r\nabc\r\nA\r\n0123456789\r\n0\r\nT: u\r\n\r\nGET /echo?z HTTP/1.1\r\n{h}Connection: x, Close\r\n\r\n")
+    check(has(back, "POST  13 abc0123456789") && has(back, "GET z 0 ") && has(back, "Connection: close") && count == Ok(2), "chunks, then another")
+    for c in ["-1\r\nabc", "3\r\nabcd\r\n0\r\n\r\n", "G\r\n", "\r\n", "65\r\n", "FFFFFFFFFFFFFFFF\r\n", "3\r\nab"] {
+        let s = status("POST /echo HTTP/1.1\r\n{h}Transfer-Encoding: chunked\r\n\r\n{c}")
+        check(s == "400" || s == "413", "chunk {c}")
+    }
+    // Whole addresses, which every server has to know, and what is not even a path.
+    check(has(all_of("GET http://X/host?a HTTP/1.1\r\n{h}Connection: close\r\n\r\n"), "a Some(\"x\")") && has(all_of("GET http://y?b HTTP/1.0\r\n\r\n"), "404"), "whole address")
+    check(has(all_of("GET http://y/host HTTP/1.0\r\n\r\n"), "Some(\"y\")") && status("OPTIONS * HTTP/1.1\r\n{h}\r\n") == "404", "whole address without Host, and *")
+    for first in ["GET http://y/", "GET http:///", "GET x:80", "CONNECT x:80", "GET *", "GET echo", "GET /a#b"] { check(status("{first} HTTP/1.1\r\n{h}\r\n") == "400", first) }
+    for host in ["a@b", "a/b", "a, b", "a\\b", "a b"] { check(status("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n") == "400", "host {host}") }
+    check(status("POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n") == "400", "chunks before HTTP/1.1")
+    check(status("GET http://a@b/ HTTP/1.0\r\n\r\n") == "400", "a name before the host")
+    for c in [" 3\r\nabc\r\n0\r\n\r\n", "3\nabc\r\n0\r\n\r\n", "3;\nx\r\nabc\r\n0\r\n\r\n", "0\r\nno header\r\n\r\n"] { check(status("POST /echo HTTP/1.1\r\n{h}Transfer-Encoding: chunked\r\n\r\n{c}") == "400", "chunk {c}") }
+    let useless = "1;{repeat("x", 1000)}\r\na\r\n"
+    check(status("POST /echo HTTP/1.1\r\n{h}Transfer-Encoding: chunked\r\n\r\n{repeat(useless, 80)}0\r\n\r\n") == "431", "too much around chunks")
+    let (only, one) = raw("GET /closing HTTP/1.1\r\n{h}\r\nGET /echo HTTP/1.1\r\n{h}\r\n")
+    check(ends_with(only, "\r\n\r\nx") && one == Ok(1), "an answer that closes")
+    check(starts_with(all_of("POST /echo HTTP/1.1\r\n{h}Expect: 100-continue\r\nContent-Length: 101\r\n\r\n"), "HTTP/1.1 413"), "no promise for too much")
+    let ((_, nothing), (_, half)) = (raw(""), raw("GET"))
+    check(nothing == Ok(0) && half is Err(_), "nothing, and half of it")
+    check(starts_with(all_of("POST /echo HTTP/1.1\r\n{h}Expect: 100-continue\r\nContent-Length: 1\r\n\r\na"), "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK"), "continue")
+
+    check(body("HTTP/1.1 200 OK\r\n\r\nuntil the end") == "until the end", "no length")
+    check(body("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200\r\nContent-Length: 2\r\n\r\nabc") == "ab", "two heads")
+    check(starts_with(body(repeat("HTTP/1.1 100 Continue\r\n\r\n", 50)), "!"), "only promises")
+    check(body("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n") == "ab", "chunks")
+    check(body("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc") == "! it ended in the middle", "short")
+    check(starts_with(body("SSH-2.0-x\r\n\r\n"), "!") && starts_with(body(""), "!") && starts_with(body("HTTP/1.1 20x\r\n\r\n"), "!"), "not HTTP")
+    check(unwrap(answer("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n", "HEAD")).body == "", "head")
+    check(starts_with(body("HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"), "!"), "chunks before HTTP/1.1")
+    check(starts_with(body("HTTP/1.1 302 x\r\nLocation: ftp://127.0.0.1/\r\nContent-Length: 0\r\n\r\n"), "! ftp:"), "ftp")
+    leftovers()
+    slow()
+    check(body("HTTP/1.1 302 x\r\nLocation: https://127.0.0.1/\r\nContent-Length: 0\r\n\r\n") == "! https://127.0.0.1/: this needs \"std/https\"", "https")
+
+    for bad in ["", "ftp://a/", "http://", "http:///x", "http://a@b/", "http://a:0/", "http://a:99999/", "http://a:/", "http://a:1x/", "http://[::1/", "http://[::1]x/", "http://a b/", "http://[1.2.3.4]/", "http://a\\@b/", "http://a\\b/", "http://a,b/", "://a", "http:/a"] { check(fetch(bad, 1.0) is Err(_), "address {bad}") }
+    check(escape_url("a b/ü&~") == "a%20b%2F%C3%BC%26~" && unescape_url("a%20b%2f%C3%BC%26~") == Some("a b/ü&~"), "escape")
+    check(unescape_url("%") is None && unescape_url("%4") is None && unescape_url("%zz") is None && unescape_url("%41") == Some("A"), "wrong escapes")
+    check(query_value("a=1&b=two+w%C3%B6rds&c", "b") == Some("two wörds") && query_value("a=1&c", "c") == Some("") && query_value("a=1", "x") is None, "query")
+    print("ok")
+}
+/// Sends these answers one after the other, whatever is asked.
+fn answers(all: [str], ask: fn(mut Stream)) {
+    let l = unwrap(listen("127.0.0.1", 0))
+    let port = port_of(l)
+    let mine = copy(all)
+    let t = spawn(fn() {
+        var (c, _) = unwrap(accept(l))
+        for a in mine {
+            while next_line(mut c) is Ok(Some(line)) { if line == "" { break } }
+            _ = write_text(mut c, a)
+        }
+        _ = read_rest(mut c)
+        0
+    })
+    // Closed at the end of the block, so that the thread ends.
+    if true {
+        var s = unwrap(connect("127.0.0.1", port, 5.0))
+        ask(mut s)
+    }
+    _ = wait(t)
+}
+/// What comes too much must not be taken for the answer to the next request.
+fn leftovers() {
+    let q = Request { method: "GET", path: "/", query: "", headers: [], body: "" }
+    let fine = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n"
+    answers(["{fine}a{fine}b", "{fine}c"], fn(mut s: Stream) {
+        check(unwrap(send_request(mut s, "x", q)).body == "a", "first")
+        check(send_request(mut s, "x", q) is Err(_) && send_request(mut s, "x", q) is Err(_), "an answer nobody asked for")
+    })
+    answers(["HTTP/1.1 200 OK\r\nContent-Length: 1, 1\r\n\r\n{fine}b", "{fine}c"], fn(mut s: Stream) {
+        for _ in 0..3 { check(send_request(mut s, "x", q) is Err(_), "after a failure") }
+    })
+}
+/// One byte now and then: every wait is short, but altogether it takes too long.
+fn drip(mut c: Stream, start: str) -> bool {
+    _ = write_text(mut c, start)
+    for _ in 0..60 {
+        sleep(0.05)
+        if write_text(mut c, "a") is Err(_) { return true }
+    }
+    false
+}
+fn slow() {
+    for start in ["GET / HTTP/1.1\r\nA: ", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 99\r\n\r\n"] {
+        let l = unwrap(listen("127.0.0.1", 0))
+        let port = port_of(l)
+        let t = spawn(fn() {
+            var (c, _) = unwrap(accept(l))
+            wait_at_most(mut c, 0.3)
+            serve_connection(mut c, 100, page)
+        })
+        var c = unwrap(connect("127.0.0.1", port, 5.0))
+        check(drip(mut c, start) && wait(t) == Err("it took too long"), "slow client")
+    }
+    let l = unwrap(listen("127.0.0.1", 0))
+    let port = port_of(l)
+    let t = spawn(fn() {
+        var (c, _) = unwrap(accept(l))
+        drip(mut c, "HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n")
+    })
+    check(fetch("http://127.0.0.1:{port}/", 0.3) == Err("it took too long") && wait(t), "slow server")
+    // Who says nothing is told nothing.
+    let l = unwrap(listen("127.0.0.1", 0))
+    let port = port_of(l)
+    let t = spawn(fn() {
+        var (c, _) = unwrap(accept(l))
+        wait_at_most(mut c, 0.1)
+        serve_connection(mut c, 100, page)
+    })
+    var c = unwrap(connect("127.0.0.1", port, 5.0))
+    check(read_rest(mut c) == Ok("") && wait(t) == Ok(0), "silence")
+}
+fn port_of_url(at: str) -> i64 { unwrap(parse_int(at[17..])) }

@@ -1,0 +1,136 @@
+// Sorts many kinds of lists, the same in both languages; see run.sh.
+import "std/time"
+import "std/io"
+import "std/text"
+struct Item { key: i64, id: i64, a: f64, b: f64 }
+fn next(mut x: u64) -> u64 {
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    x
+}
+fn number(kind: str, v: u64, r: u64, i: i64, n: i64) -> i64 {
+    match kind {
+        "random" => v as i64,
+        "sorted" => i << 20,
+        "reversed" => n - i << 20,
+        "near1" => if r % 100 == 0 { (v % (n as u64 << 20)) as i64 } else { i << 20 },
+        "near5" => if r % 20 == 0 { (v % (n as u64 << 20)) as i64 } else { i << 20 },
+        "far1" => if r % 100 == 0 { v as i64 } else { i << 20 },
+        "jitter" => (i << 10) + (v % 8000) as i64,
+        "tail" => if i > n - 2 - n / 100 { (v % (n as u64 << 20)) as i64 } else { i << 20 },
+        "saw" => i % (n / 8 + 1) << 20,
+        "few" => (v % 10) as i64,
+        "two" => (v % 2) as i64,
+        "skew" => v as i64 >> (r % 64) as i64,
+        "zipf" => 1000000 / (1 + (v % 1000000) as i64),
+        _ => 0,
+    }
+}
+fn word(from: u64, n: i64) -> str {
+    var x = from | 1
+    var s = ""
+    for i in 0..n {
+        push_byte(mut s, 'a' + (next(mut x) >> 20) as u8 % 26)
+    }
+    s
+}
+fn text(kind: str, v: u64, r: u64, i: i64, n: i64) -> str {
+    match kind {
+        "words" => word(v, 4 + (r % 9) as i64),
+        "digits" => "{v % 1000000000}",
+        "paths" => "/home/shared/projects/{word(r % 7 + 1, 6)}/source/{word(v, 8)}",
+        "fewtexts" => word(v % 10 + 1, 9),
+        "long" => "The same start of forty letters for all: {word(v, 100)}",
+        "near" => if r % 100 == 0 { "{v % 90000000 + 10000000}" } else { "{i * 80 + 10000000}" },
+        "sortedtexts" => "{i + 10000000}",
+        _ => "",
+    }
+}
+fn batch(n: i64, all: i64) -> i64 { max(all / n, 1) }
+fn report(kind: str, name: str, n: i64, k: i64, best: f64) {
+    print("{kind} {name}\t{n}\t{best * 1.0e9 / (n * k) as f64:.2}")
+}
+fn numbers<T: Ordered>(kind: str, name: str, n: i64, to: fn(i64, u64) -> T) {
+    let k = batch(n, 20000)
+    var x: u64 = 88172645463325252
+    var lists: [[T]] = []
+    for _ in 0..k {
+        var xs: [T] = []
+        for i in 0..n {
+            let v = next(mut x)
+            let r = next(mut x) >> 11
+            push(mut xs, to(number(name, v, r, i, n), r))
+        }
+        push(mut lists, xs)
+    }
+    var best = 1.0e9
+    for _ in 0..if n > 100000 { 3 } else { 7 } {
+        var mine = copy(lists)
+        let t = now()
+        for i in 0..k { sort(mut mine[i]) }
+        best = min(best, now() - t)
+    }
+    report(kind, name, n, k, best)
+}
+fn main() {
+    let only = args()
+    let wanted = if len(only) > 0 { copy(only[0]) } else { "" }
+    let sizes = [10, 20, 50, 100, 300, 600, 1000, 3000, 10000, 30000, 100000, 1000000]
+    let orders = ["random", "sorted", "reversed", "near1", "near5", "far1", "jitter", "tail", "saw", "few", "two", "skew", "zipf"]
+    for n in sizes {
+        if len(only) > 1 && "{n}" != only[1] { continue }
+        for o in orders {
+            if has("i64 {o}", wanted) { numbers("i64", o, n, fn(v, _) { v }) }
+            if has("i32 {o}", wanted) { numbers("i32", o, n, fn(v, _) { if v as i32 as i64 == v { v as i32 } else { (v >> 32) as i32 } }) }
+            if n <= 100000 && has("f64 {o}", wanted) {
+                numbers("f64", o, n, fn(v, r) { if r % 1000 == 1 { 0.0 / 0.0 } else if r % 1000 == 2 { -0.0 } else { v as f64 / 1024.0 } })
+            }
+            if n <= 100000 && has("struct {o}", wanted) {
+                let k = batch(n, 20000)
+                var x: u64 = 88172645463325252
+                var lists: [[Item]] = []
+                for _ in 0..k {
+                    var xs: [Item] = []
+                    for i in 0..n {
+                        let v = next(mut x)
+                        let r = next(mut x) >> 11
+                        push(mut xs, Item { key: number(o, v, r, i, n), id: i, a: 0.5, b: 1.5 })
+                    }
+                    push(mut lists, xs)
+                }
+                var best = 1.0e9
+                for _ in 0..7 {
+                    var mine = copy(lists)
+                    let t = now()
+                    for i in 0..k { sort_by(mut mine[i], fn(p, q) { p.key < q.key }) }
+                    best = min(best, now() - t)
+                }
+                report("struct", o, n, k, best)
+            }
+        }
+        for o in ["words", "digits", "paths", "fewtexts", "long", "near", "sortedtexts"] {
+            if !has("text {o}", wanted) || n > 100000 { continue }
+            let k = batch(n, 10000)
+            var x: u64 = 88172645463325252
+            var lists: [[str]] = []
+            for _ in 0..k {
+                var xs: [str] = []
+                for i in 0..n {
+                    let v = next(mut x)
+                    let r = next(mut x) >> 11
+                    push(mut xs, text(o, v, r, i, n))
+                }
+                push(mut lists, xs)
+            }
+            var best = 1.0e9
+            for _ in 0..5 {
+                var mine = copy(lists)
+                let t = now()
+                for i in 0..k { sort(mut mine[i]) }
+                best = min(best, now() - t)
+            }
+            report("text", o, n, k, best)
+        }
+    }
+}

@@ -1,0 +1,31 @@
+//skip wasm
+//> true
+// Loops of tasks and plain threads wake each other. Nobody looks by themselves whether
+// something has changed, so this hangs if a single one is not woken.
+import "std/tasks"
+import "std/thread"
+fn main() {
+    let work: Channel<i64> = channel()
+    let done: Channel<i64> = channel()
+    let total = share(0)
+    var all: [Thread<i64>] = []
+    // Loops and plain threads take from the same line and lock the same value.
+    for k in 0..4 {
+        let (w, d, s) = (copy(work), copy(done), copy(total))
+        if k < 3 {
+            push(mut all, spawn(fn() { run_tasks(fn() { for _ in 0..20 {
+                let (w, d, s) = (copy(w), copy(d), copy(s))
+                start(fn() { while receive(w) is Some(x) { with(s, fn(mut n) { n += x }); _ = send(d, x) } })
+            } }); 0 }))
+        } else {
+            push(mut all, spawn(fn() { while receive(w) is Some(x) { with(s, fn(mut n) { n += x }); _ = send(d, x) }; 0 }))
+        }
+    }
+    // One at a time, so that everyone is asleep in between, then many at once.
+    for i in 0..3000 { _ = send(work, i); assert(receive(done) == Some(i)) }
+    for i in 0..20000 { _ = send(work, 1) }
+    for i in 0..20000 { assert(receive(done) == Some(1)) }
+    close(work)
+    while len(all) > 0 { _ = wait(remove(mut all, 0)) }
+    print(value_of(total) == 3000 * 2999 / 2 + 20000)
+}

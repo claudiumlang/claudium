@@ -1,0 +1,151 @@
+//> 12.0
+//> shape
+//> 15.0
+//> shape: 3.0
+//> square big: 9.0
+//> shape: 7.5
+//> 36.5
+//> shape: 12.0
+//> 3.0 square small: 9.0 square big: 36.0
+//> small
+//> number
+//> 3 2
+//> 0 none
+//> <<i1i2><i3>>
+//> Vec2 { x: 3.5, y: 7.0 }
+//> 17.5
+//> false
+//> true false false true true false
+//> bbb
+//> a b bbb true
+//> true
+//> 28 3 false
+//> true
+//> Node(Leaf, 4, Leaf)
+//> Some(Link { value: 3, next: Some(Link { value: 2, next: Some(Link { value: 1, next: None }) }) })
+import "std/map"
+interface Shape {
+    fn area(self) -> f64
+    fn grow(mut self, by: f64)
+    fn name(self) -> str { "shape" }
+    fn into_text(move self) -> str
+}
+struct Circle { r: f64 }
+struct Square { side: f64, label: str }
+impl Shape for Circle {
+    fn area(self) -> f64 { 3.0 * self.r * self.r }
+    fn grow(mut self, by: f64) { self.r += by }
+    fn into_text(move self) -> str { "circle {self.r}" }
+}
+impl Shape for Square {
+    fn area(self) -> f64 { self.side * self.side }
+    fn grow(mut self, by: f64) { self.side += by }
+    fn name(self) -> str { "square " + self.label }
+    fn into_text(move self) -> str { move self.label }
+}
+impl Shape for f64 {
+    fn area(self) -> f64 { self }
+    fn grow(mut self, by: f64) { self += by }
+    fn into_text(move self) -> str { "number" }
+}
+fn total<T: Shape>(xs: [T]) -> f64 {
+    var sum = 0.0
+    for x in xs { sum += x.area() }
+    sum
+}
+fn show(s: any Shape) -> str { "{s.name()}: {s.area()}" }
+fn twice<T: Shape>(mut s: T) { grow(mut s, 1.0); grow(mut s, 1.0) }
+
+interface Zero { fn zero() -> Self }
+impl Zero for i64 { fn zero() -> Self { 0 } }
+impl Zero for str { fn zero() -> str { "none" } }
+interface Show { fn show_it(self) -> str }
+impl Show for i64 { fn show_it(self) -> str { "i{self}" } }
+impl<T: Show> Show for [T] {
+    fn show_it(self) -> str {
+        var s = "<"
+        for x in self { s += x.show_it() }
+        s + ">"
+    }
+}
+
+struct Vec2 { x: f32, y: f32 }
+fn +(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x + b.x, y: a.y + b.y } }
+fn -(a: Vec2, b: Vec2) -> Vec2 { a + -b }
+fn -(a: Vec2) -> Vec2 { Vec2 { x: -a.x, y: -a.y } }
+fn *(a: Vec2, k: f32) -> Vec2 { Vec2 { x: a.x * k, y: a.y * k } }
+fn *(k: f32, a: Vec2) -> Vec2 { a * k }
+fn *(a: Vec2, b: Vec2) -> f32 { a.x * b.x + a.y * b.y }
+struct Name { text: str, id: i64 }
+fn ==(a: Name, b: Name) -> bool { a.text == b.text }
+fn <(a: Name, b: Name) -> bool { a.text < b.text }
+fn +(a: Name, b: Name) -> Name { Name { text: a.text + b.text, id: a.id } }
+
+enum Tree { Leaf, Node(box Tree, i64, box Tree) }
+fn add(move t: Tree, v: i64) -> Tree {
+    match move t {
+        Leaf => Node(Leaf, v, Leaf)
+        Node(l, x, r) => if v < x { Node(add(l, v), x, r) } else { Node(l, x, add(r, v)) }
+    }
+}
+fn sum_of(t: Tree) -> i64 {
+    match t { Leaf => 0, Node(l, x, r) => sum_of(l) + x + sum_of(r) }
+}
+fn depth(t: Tree) -> i64 {
+    match t { Leaf => 0, Node(l, _, r) => 1 + max(depth(l), depth(r)) }
+}
+fn has_left_leaf(t: Tree) -> bool { t is Node(Leaf, _, _) }
+struct Link { value: i64, next: Option<box Link> }
+
+fn main() {
+    let c = Circle { r: 2.0 }
+    print(c.area())
+    print(name(c))
+    print(total([Circle { r: 1.0 }, Circle { r: 2.0 }]))
+    var shapes: [any Shape] = [Circle { r: 1.0 }, Square { side: 3.0, label: "big" }]
+    push(mut shapes, 7.5)
+    for s in shapes { print(show(s)) }
+    for mut s in shapes { grow(mut s, 1.0) }
+    print(total(shapes))
+    print(show(c))
+    var sq = Square { side: 1.0, label: "small" }
+    twice(mut sq)
+    twice(mut shapes[1])
+    print("{sq.side} {show(sq)} {show(shapes[1])}")
+    let again = copy(shapes)
+    let last: any Shape = move sq
+    print(last.into_text())
+    print(unwrap(pop(mut shapes)).into_text())
+    print("{len(again)} {len(shapes)}")
+    let z: i64 = zero()
+    print("{z} {zero::<str>()}")
+    print([[1, 2], [3]].show_it())
+
+    let a = Vec2 { x: 1.0, y: 2.0 }
+    var b = a + a * 2.0 - 0.5 * a
+    b += a
+    print(b)
+    print(a * b)
+    print(a == b)
+    var n = Name { text: "b", id: 1 }
+    let m = Name { text: "b", id: 2 }
+    print("{n == m} {n != m} {n < m} {n <= m} {n >= m} {n > m}")
+    n += m
+    n = n + m
+    print(n.text)
+    var names = [copy(n), copy(m), Name { text: "a", id: 3 }]
+    sort(mut names)
+    for x in names { write("{x.text} ") }
+    print(contains(names, Name { text: "a", id: 9 }))
+    print([copy(n)] == [Name { text: "bbb", id: 77 }])
+
+    var t = Leaf
+    for v in [5, 2, 8, 1, 9, 3] { t = add(t, v) }
+    print("{sum_of(t)} {depth(t)} {has_left_leaf(t)}")
+    let t2 = copy(t)
+    print(t == t2)
+    print(add(Leaf, 4))
+    var list = Link { value: 1, next: None }
+    for i in 2..5 { list = Link { value: i, next: Some(list) } }
+    print(list.next)
+}

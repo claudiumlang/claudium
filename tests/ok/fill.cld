@@ -1,0 +1,20 @@
+//> ok
+// The same number in every lane, of every size, and which lanes a comparison holds for.
+fn check(ok: bool, what: str) { if !ok { panic(what) } }
+fn main() {
+    for n in [0, 1, 77, 127, -1, -128] {
+        let (a, b, c, d) = (n as i8, n as i16, n as i32 * 65537, n * 4294967297)
+        let (e, f) = (n as f32 / 4.0, n as f64 / 8.0)
+        let (v1, v2, v3, v4) = (i8x16(a), i16x8(b), i32x8(c), i64x4(d))
+        let (v5, v6, v7, v8) = (f32x4(e), f64x2(f), u8x32(n as u8), f32x16(e))
+        for i in 0..16 { check(v1[i] == a && v8[i] == e, "i8, f32") }
+        for i in 0..8 { check(v2[i] == b && v3[i] == c, "i16, i32") }
+        for i in 0..4 { check(v4[i] == d && v5[i] == e, "i64, f32") }
+        for i in 0..2 { check(v6[i] == f, "f64") }
+        for i in 0..32 { check(v7[i] == n as u8, "u8") }
+        check(any_lane(v1 == i8x16(a)) && !any_lane(v3 != i32x8(c)), "compared")
+    }
+    let k: i16x8 = [1, 2, 3, 4, 5, 6, 7, 8]
+    check(add_lanes(k + i16x8(-1)) == 28 && add_lanes(-k) == -36, "sums")
+    print("ok")
+}

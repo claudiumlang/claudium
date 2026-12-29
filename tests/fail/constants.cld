@@ -1,0 +1,58 @@
+//error 1:18 cannot work out constant `A`: panic at
+const A: i64 = 1 / zero()
+fn zero() -> i64 { 0 }
+fn main() {}
+//error 1:18 division by zero
+const A: i64 = 1 / zero()
+fn zero() -> i64 { 0 }
+fn main() {}
+//error 2:16 position 3 is out of range, the length is 2
+fn f(i: i64) -> i64 { [1, 2, 3][0..2][i] }
+const A: i64 = f(3)
+fn main() {}
+//error 1:1 constant `A` needs itself to be worked out
+const A: i64 = B + 1
+const B: i64 = A + 1
+fn main() {}
+//error 1:1 needs itself to be worked out
+const A: i64 = f(1)
+fn f(x: i64) -> i64 { if x == 0 { A } else { 1 } }
+fn main() { print(f(2)) }
+//error 2:16 it takes too long
+fn f() -> i64 { var i = 0; while true { i += 1 }; i }
+const A: i64 = f()
+fn main() {}
+//error 2:16 it ran out of stack
+fn f(x: i64) -> i64 { 1 + f(x + 1) }
+const A: i64 = f(0)
+fn main() {}
+//error 2:16 it prints something
+fn f() -> i64 { print("hi"); 1 }
+const A: i64 = f()
+fn main() {}
+//error 2:22 it needs the running system
+import "std/time"
+const A: i64 = now() as i64
+fn main() {}
+//error 2:16 it calls a C function
+extern "m" { fn cos(x: f64) -> f64 }
+const A: f64 = cos(1.0)
+fn main() {}
+//error 3:10 a constant cannot hold File, which has a clean-up function
+struct File { fd: i64, drop shut }
+fn shut(mut f: File) {}
+const A: File = File { fd: 1 }
+fn main() {}
+//error 2:27 a function in a constant cannot use anything from around it
+fn adder(n: i64) -> fn(i64) -> i64 { fn(x) { x + n } }
+const A: fn(i64) -> i64 = adder(2)
+fn main() {}
+//error 1:20 expected i64, found str
+const A: i64 = "x" + "y"
+fn main() {}
+//error 2:22 only variables and parts of them can be changed
+const A: [i64] = [1, 2 + 3]
+fn main() { push(mut A, 1) }
+//error 1:16 an address cannot be a constant
+const A: ptr = address([1, 2])
+fn main() {}

@@ -1,0 +1,170 @@
+//error 4:30 it may run on several threads at once
+import "std/thread"
+fn main() {
+    var total = 0
+    let ys = par_map([1, 2], fn(x) { total += x; x })
+}
+//error 2:54 this function changes `f`, but it may run on several threads
+import "std/thread"
+fn both(f: fn(i64)) { var xs = [1]; par_each(mut xs, fn(mut x) { f(x) }) }
+fn main() {
+    var total = 0
+    both(fn(x) { total += x })
+}
+//error 3:30 stays as it was
+fn main() {
+    var n = 0
+    let next = fn() -> i64 { n += 1; n }
+}
+//error 4:11 `s` was moved
+fn main() {
+    let s = "a{1}"
+    let f = fn() { print(s) }
+    print(s)
+}
+//error 4:26 is moved in a loop
+fn keep(move f: fn()) {}
+fn main() {
+    let s = "a{1}"
+    for i in 0..2 { keep(fn() { print(s) }) }
+}
+//error 1:24 only borrowed here
+fn f(s: str) -> fn() { fn() { print(s) } }
+fn main() {}
+//error 1:25 only lent to this function
+fn f(g: fn()) -> fn() { fn() { g() } }
+fn main() { f(fn() { print(1) })() }
+//error 1:28 only lent here
+fn f(g: fn()) -> [fn()] { [g] }
+fn main() { _ = f(fn() { print(1) }) }
+//error 4:24 cannot be given away
+fn run(f: fn()) { f() }
+fn main() {
+    let s = "a{1}"
+    run(fn() { let t = s })
+}
+//error 4:15 in use as `mut`
+fn go(mut n: i64, f: fn()) { f() }
+fn main() {
+    var n = 1
+    go(mut n, fn() { print(n) })
+}
+//error 4:16 `n` cannot be changed
+fn run(f: fn()) { f() }
+fn main() {
+    let n = 1
+    run(fn() { n += 1 })
+}
+//error 2:37 only works inside a loop
+fn run(f: fn()) { f() }
+fn main() { while true { run(fn() { break }) } }
+//error 1:24 cannot tell what type `x` is
+fn main() { let f = fn(x) { x } }
+//error 2:17 must take 1 parameter, not 2
+fn run(f: fn(i64)) { f(1) }
+fn main() { run(fn(a, b) { }) }
+//error 2:25 expected i64, found str
+fn run(f: fn(i64) -> i64) { print(f(1)) }
+fn main() { run(fn(a) { "x" }) }
+//error 3:17 as a plain parameter
+fn run(f: fn(i64)) { f(1) }
+fn eat(move x: i64) {}
+fn main() { run(eat) }
+//error 4:7 write `mut` before it
+fn main() {
+    let f = fn(mut x: i64) { x += 1 }
+    var n = 1
+    f(n)
+}
+//error 3:5 takes 1 argument, found 0
+fn main() {
+    let f = fn(x: i64) { }
+    f()
+}
+//error 1:45 cannot tell what this function returns
+fn main() { let f = fn(x: i64) { if x > 1 { return 1 }; 2 } }
+//error 4:13 cannot be compared
+fn a() {}
+fn main() {
+    let f: fn() = a
+    print(f == f)
+}
+//error 1:16 cannot be declared inside another
+fn main() { fn inner() {} }
+//error 4:13 cannot use `n` from around it
+extern "c" { fn on_exit(f: fn(i32, ptr), p: ptr) -> i32 }
+fn main() {
+    let n = 1
+    on_exit(fn(code, p) { print(n) }, null)
+}
+//error 3:21 C cannot pass str
+extern "c" { fn on_exit(f: fn(str), p: ptr) -> i32 }
+fn show(s: str) {}
+fn main() { on_exit(show, null) }
+//error 5:13 File cannot be copied
+struct File { fd: i32, drop shut }
+fn shut(mut f: File) {}
+fn main() {
+    let f = File { fd: 1 }
+    let g = copy(f)
+}
+//error 3:21 [File] cannot be copied, because it holds File
+struct File { fd: i32, drop shut }
+fn shut(mut f: File) {}
+fn main() { let g = copy([File { fd: 1 }]) }
+//error 5:14 cannot be taken out of File
+struct File { name: str, drop shut }
+fn shut(mut f: File) {}
+fn main() {
+    let f = File { name: "a" }
+    let n = f.name
+}
+//error 2:4 this must be `fn shut(mut x: File)`
+struct File { fd: i32, drop shut }
+fn shut(f: File) {}
+fn main() { let f = File { fd: 1 } }
+//error 1:1 unknown function `gone`
+struct File { fd: i32, drop gone }
+fn main() { let f = File { fd: 1 } }
+//error 1:17 this tuple holds 2 values, but 3 named here
+fn main() { let (a, b, c) = (1, 2) }
+//error 1:17 expected a tuple, found i64
+fn main() { let (a, b) = 1 }
+//error 1:36 has no field `2`
+fn main() { let t = (1, 2); print(t.2) }
+//error 1:21 a tuple needs at least two values
+fn main() { let t = (1,) }
+//error 1:21 `a` is named twice
+fn main() { let (a, a) = (1, 2) }
+//error 1:25 cannot be stored in a value
+fn main() { let t = (1, print(2)) }
+//error 4:54 `xs` is in use as `mut` here
+fn two(f: fn(fn()), g: fn()) { f(g) }
+fn main() {
+    var xs = ["a{1}", "b{2}"]
+    two(fn(h) { for mut x in xs { h(); x += "!" } }, fn() { clear(mut xs) })
+    print(xs)
+}
+//error 2:47 `xs` is in use as `mut` here
+import "std/thread"
+fn main() { var xs = [1, 2]; par_each(mut xs, fn(mut x) { x = len(xs) }); print(xs) }
+//error 2:43 `xs` is in use as `mut` here
+fn go(mut xs: [str], f: fn()) { for mut x in xs { f(); x += "!" } }
+fn main() { var xs = ["a{1}"]; go(mut xs, fn() { clear(mut xs) }) }
+//error 2:67 `t` was moved
+import "std/thread"
+fn main() { let t = spawn(fn() { 1 }); print(wait(t)); print(wait(t)) }
+//error 1:52 passed on too many times
+fn rec(n: i64, f: fn(i64)) { if n > 0 { rec(n - 1, fn(k) { f(k + 1) }) } else { f(0) } }
+fn main() { var t = 0; rec(50, fn(k) { t += k }); print(t) }
+//error 2:71 only borrowed here
+fn pick(xs: [str], f: fn(str)) { f(xs[0]) }
+fn main() { var xs = ["a{1}"]; var keep = ""; pick(xs, fn(s) { keep = s }); print(keep) }
+//error 1:34 did you mean `total`?
+fn main() { let total = 1; print(totla) }
+//error 1:13 did you mean `print`?
+fn main() { prnit(1) }
+//error 1:17 add `import "std/text"`
+fn main() { _ = parse_int("1") }
+//error 1:9 add `import "std/map"`
+fn f(m: Map<i64, i64>) {}

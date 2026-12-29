@@ -1,0 +1,131 @@
+//> ok
+// Copies, moves, fills, comparisons and searches of all lengths, against going byte by byte.
+import "std/text"
+
+fn check(ok: bool, what: str, n: i64) { if !ok { panic("{what} {n}") } }
+fn byte(i: i64) -> u8 { (i * 7 + i / 251 + 1) as u8 }
+fn next(mut x: u64) -> i64 {
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    (x >> 1) as i64
+}
+/// Moves everything from `at` on by one item, there and back.
+fn shift<T: Equal>(n: i64, at: i64, make: fn(i64) -> T) {
+    var xs: [T] = []
+    for i in 0..n { push(mut xs, make(i)) }
+    insert(mut xs, at, make(-1))
+    for i in 0..n + 1 { check(xs[i] == make(if i < at { i } else if i == at { -1 } else { i - 1 }), "insert", n) }
+    _ = remove(mut xs, at)
+    check(len(xs) == n, "remove", n)
+    for i in 0..n { check(xs[i] == make(i), "remove", n) }
+}
+fn slow_find(s: str, part: str, start: i64) -> Option<i64> {
+    var i = start
+    while i + len(part) <= len(s) {
+        var same = true
+        for k in 0..len(part) { if s[i + k] != part[k] { same = false; break } }
+        if same { return Some(i) }
+        i += 1
+    }
+    None
+}
+fn main() {
+    for n in 0..300 {
+        for at in [0, 1, n / 2, n] {
+            if at > n { continue }
+            shift(n, at, fn(i: i64) { byte(i) })
+            shift(n, at, fn(i: i64) { i * 0x1234567 })
+        }
+        if n < 60 {
+            shift(n, n / 3, fn(i: i64) { byte(i) as i16 })
+            shift(n, n / 3, fn(i: i64) { (byte(i), byte(i + 1), byte(i + 2)) })
+            shift(n, n / 3, fn(i: i64) { (i, i * 3, i ^ 5, i - 1, i + 7) })
+        }
+    }
+    // Copies between all distances from multiples of 32, and fills.
+    var from = ""
+    for i in 0..5000 { push_byte(mut from, byte(i)) }
+    for n in 0..420 {
+        for off in [0, 1, 7, 31, 33] {
+            var to = copy(from[..off * 3 % 40])
+            let before = len(to)
+            push_str(mut to, from[off..off + n])
+            check(len(to) == before + n, "copy", n)
+            var bad = 0
+            for i in 0..before { if to[i] != byte(i) { bad += 1 } }
+            for i in 0..n { if to[before + i] != byte(off + i) { bad += 1 } }
+            check(bad == 0, "copy", n)
+        }
+        let full = list(n, 9 as u8)
+        var sum = 0
+        for x in full { sum += x as i64 }
+        check(sum == n * 9, "fill", n)
+        // Comparing: the same, and one difference at every place.
+        let a = copy(from[..n])
+        var b = copy(from[..n])
+        check(a == b && !(a < b) && !(b < a), "same", n)
+        for k in 0..n {
+            if n > 70 && k > 5 && k < n - 40 { continue }
+            let old = b[k]
+            b[k] = old ^ 0x80
+            check(a != b && (a < b) == (old < 0x80) && (b < a) == (old >= 0x80), "differ", n)
+            b[k] = old
+        }
+    }
+    // More than fits into the caches of a CPU.
+    var big: [i64] = []
+    for i in 0..1500000 { push(mut big, i * 3) }
+    for off in [0, 1, 3, 6] {
+        var other = list(off + 1, 5)
+        extend(mut other, big[off..])
+        var bad = 0
+        for i in off..len(big) { if other[i + 1] != i * 3 { bad += 1 } }
+        check(bad == 0 && other[0] == 5 && len(other) == len(big) + 1, "big copy", off)
+        insert(mut other, 2, 4)
+        for i in off + 1..len(big) { if other[i + 2] != i * 3 { bad += 1 } }
+        check(bad == 0 && other[2] == 4 && remove(mut other, 0) == 5 && other[1] == 4, "big move", off)
+        for i in off + 1..len(big) { if other[i + 1] != i * 3 { bad += 1 } }
+        check(bad == 0, "big move back", off)
+        check(big == copy(big) && big != other, "big equal", off)
+    }
+    // Searching, in text with few different letters.
+    var x: u64 = 88172645463325252
+    for round in 0..4000 {
+        let letters = 1 + next(mut x) % 3
+        var s = ""
+        for _ in 0..next(mut x) % 200 { push_byte(mut s, 'a' + (next(mut x) % letters) as u8) }
+        var part = ""
+        for _ in 0..next(mut x) % 9 { push_byte(mut part, 'a' + (next(mut x) % letters) as u8) }
+        let start = next(mut x) % (len(s) + 1)
+        check(find_from(s, part, start) == slow_find(s, part, start), "find", round)
+    }
+    // Many places that nearly fit.
+    var same = repeat("ab", 40000)
+    for n in [2, 40, 500, 5000] {
+        let part = repeat("ab", n) + "b"
+        check(find(same, part) is None, "nearly", n)
+        check(find(same + "b", part) == Some(80000 - 2 * n), "at the end", n)
+    }
+    for n in 0..100 {
+        var xs: [i32] = []
+        var bytes: [u8] = []
+        var fs: [f64] = []
+        for i in 0..n { push(mut xs, i as i32); push(mut bytes, i as u8); push(mut fs, i as f64) }
+        push(mut fs, 0.0 / 0.0)
+        for i in 0..n { check(index_of(xs, i as i32) == Some(i) && index_of(bytes, i as u8) == Some(i) && index_of(fs, i as f64) == Some(i), "index_of", n) }
+        check(!contains(xs, n as i32) && !contains(bytes, n as u8) && !contains(fs, fs[n]) && index_of(fs, -0.0) == if n > 0 { Some(0) } else { None }, "contains", n)
+        check((fs == copy(fs)) == false, "nan", n)
+    }
+    var all = ""
+    for i in 0..256 { push_byte(mut all, i as u8) }
+    let (u, l) = (upper(all), lower(all))
+    for i in 0..256 {
+        let c = i as u8
+        check(u[i] == if c >= 'a' && c <= 'z' { c - 32 } else { c }, "upper", i)
+        check(l[i] == if c >= 'A' && c <= 'Z' { c + 32 } else { c }, "lower", i)
+    }
+    check(repeat("xyz", 0) == "" && repeat("", 5) == "" && repeat("xyz", -1) == "" && repeat("xyz", 5) == "xyzxyzxyzxyzxyz", "repeat", 0)
+    check(lines("a\r\n\nb\r") == ["a", "", "b\r"] && lines("") == [] && lines("\n") == [""], "lines", 0)
+    print("ok")
+}

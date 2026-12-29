@@ -1,0 +1,4 @@
+fn id(x: i64) -> i64 { x }
+fn main() { print(7 % id(0)) }
+//stderr remainder by zero
+//exit 101

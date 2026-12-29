@@ -1,0 +1,218 @@
+// Sorts every kind of number and order, with sizes around each limit in the library.
+struct Item { key: i64, id: i64, weight: f64 }
+struct Two { a: i32, b: i32 }
+fn next(mut x: i64) -> i64 {
+    x ^= x << 13
+    x ^= (x as u64 >> 7) as i64
+    x ^= x << 17
+    x
+}
+fn make(kind: i64, n: i64) -> [i64] {
+    var x = 88172645463325252 + n
+    var out: [i64] = []
+    for i in 0..n {
+        let v = next(mut x)
+        push(mut out, match kind {
+            0 => v,
+            1 => v & 0xfffff,
+            2 => i,
+            3 => -i,
+            4 => v >> (next(mut x) as u64 % 64) as i64,
+            5 => v & 3,
+            6 => if v as u64 % 100 == 0 { v } else { i << 40 },
+            7 => if i % 2 == 0 { i } else { n - i },
+            8 => if v & 1 == 0 { -0x7fffffffffffffff - 1 } else { 0x7fffffffffffffff },
+            9 => 7,
+            // Mostly in order: some far off, several far off in a row, and a mixed end.
+            10 => if v as u64 % 40 == 0 { next(mut x) } else { i * 1000 },
+            11 => if i % 100 > 96 { (v as u64 % 100000000) as i64 } else { i * 1000 },
+            12 => if i > n - n / 9 { (v as u64 % (n as u64 * 1000)) as i64 } else { i * 1000 },
+            // Most are 1, and a few are large.
+            13 => 1000000 / (1 + (v as u64 % 1000000) as i64),
+            // Half are the same, the others anything.
+            14 => if v & 1 == 0 { 5 } else { v },
+            15 => if i == 0 { 0x7fffffffffffffff } else { i / 3 },
+            // In order, but it starts again from below, and some are far off.
+            _ => if v as u64 % 200 == 0 { v } else if i < n / 9 { (i + n / 2) * 1000 } else { (i - n / 9) * 1000 },
+        })
+    }
+    out
+}
+// Nothing out of order, and nothing lost: the sum of all, however mixed up, is the same.
+fn right<T>(xs: [T], before: fn(T, T) -> bool) -> bool {
+    for i in 1..len(xs) { if before(xs[i], xs[i - 1]) { return false } }
+    true
+}
+fn mixed(v: i64) -> i64 { (v ^ v >> 29) * 0x1b873593cc9e2d51 }
+fn check<T: Ordered>(b: [i64], to: fn(i64) -> T, back: fn(T) -> i64) -> bool {
+    var xs: [T] = []
+    var before = 0
+    for v in b {
+        push(mut xs, to(v))
+        before += mixed(back(to(v)))
+    }
+    sort(mut xs)
+    for x in xs { before -= mixed(back(x)) }
+    before == 0 && right(xs, fn(p, q) { p < q })
+}
+fn text(kind: i64, v: i64, i: i64) -> str {
+    let u = v as u64
+    match kind {
+        0 => "{v}",
+        1 => "{u % 50}",
+        2 => "always the same start, {u % 7}, and then {u % 1000}",
+        // Bytes of 0 at the end, where only the length differs.
+        3 => {
+            var s = if u & 1 == 0 { "ab" } else { "abcdefg" }
+            for _ in 0..(u >> 8) % 12 { push_byte(mut s, 0) }
+            s
+        }
+        // Each is the start of all longer ones.
+        4 => {
+            var s = ""
+            for _ in 0..u % 100 { push_byte(mut s, 'a') }
+            s
+        }
+        5 => if u % 3 == 0 { "" } else if u % 3 == 1 { "été" } else { "constant" },
+        6 => if u % 50 == 0 { "{u % 100000}" } else { "{i + 100000}" },
+        7 => "the same for all of them",
+        // The first eight bytes differ only in the last of them, or not at all.
+        8 => "1000000{u % 10}",
+        _ => "abcdefg{u % 3}{if u & 8 == 0 { "" } else { "h" }}",
+    }
+}
+fn before(a: str, b: str) -> bool {
+    for i in 0..min(len(a), len(b)) { if a[i] != b[i] { return a[i] < b[i] } }
+    len(a) < len(b)
+}
+fn digest(s: str) -> i64 {
+    var h = len(s)
+    for i in 0..len(s) { h = mixed(h + s[i] as i64) }
+    h
+}
+fn check_texts(kind: i64, n: i64) -> bool {
+    var x = 88172645463325252 + n
+    var xs: [str] = []
+    var sum = 0
+    for i in 0..n {
+        push(mut xs, text(kind, next(mut x), i))
+        sum += digest(xs[i])
+    }
+    sort(mut xs)
+    if !right(xs, before) { return false }
+    for i in 0..n {
+        sum -= digest(xs[i])
+        // Each still owns its memory and knows how much it has.
+        push_str(mut xs[i], "0123456789")
+    }
+    sum == 0
+}
+/// Orders of one's own, which have nothing to do with the usual one.
+fn check_own_orders(kind: i64, n: i64) -> bool {
+    var xs: [str] = []
+    var x = 88172645463325252 + n * 8 + kind
+    for i in 0..n { push(mut xs, text(kind, next(mut x), i)) }
+    var (down, sizes) = (copy(xs), copy(xs))
+    sort_by(mut down, fn(a, b) { b < a })
+    sort_by(mut sizes, fn(a, b) { len(a) < len(b) || len(a) == len(b) && b < a })
+    sort(mut xs)
+    reverse(mut xs)
+    for i in 1..n { if len(sizes[i]) < len(sizes[i - 1]) || len(sizes[i]) == len(sizes[i - 1]) && sizes[i - 1] < sizes[i] { return false } }
+    down == xs
+}
+
+fn main() {
+    var wrong = 0
+    for n in 0..60 {
+        for kind in 0..10 { if !check_own_orders(kind, n) { print("own order: {n} texts, kind {kind}"); wrong += 1 } }
+    }
+    for n in [0, 1, 2, 3, 4, 5, 9, 10, 12, 18, 20, 21, 24, 25, 100, 300, 2500] {
+        for kind in 0..10 { if !check_texts(kind, n) { print("{n} texts, kind {kind}"); wrong += 1 } }
+    }
+    for n in [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21, 32, 33, 34, 50, 63, 64, 65, 66, 100, 128, 129, 256, 257, 1023, 1024, 2048, 2049, 4096, 8192, 8193, 20000] {
+        for kind in 0..17 {
+            let b = make(kind, n)
+            let ok = [
+                check(b, fn(v) { v }, fn(v) { v }),
+                check(b, fn(v) { v as u64 }, fn(v) { v as i64 }),
+                check(b, fn(v) { v as i32 }, fn(v) { v as i64 }),
+                check(b, fn(v) { v as u32 }, fn(v) { v as i64 }),
+                check(b, fn(v) { v as i16 }, fn(v) { v as i64 }),
+                check(b, fn(v) { v as u8 }, fn(v) { v as i64 }),
+                check(b, fn(v) { v as f64 / 3.0 }, fn(v) { (v * 3.0) as i64 }),
+                check(b, fn(v) { v as f32 }, fn(v) { v as i64 }),
+            ]
+            for i in 0..len(ok) { if !ok[i] { print("size {n}, order {kind}, type {i}"); wrong += 1 } }
+            var items: [Item] = []
+            for i in 0..n { push(mut items, Item { key: b[i], id: i, weight: 0.5 }) }
+            sort_by(mut items, fn(p, q) { p.key > q.key })
+            var ids = 0
+            for i in items { ids += i.id }
+            if !right(items, fn(p, q) { p.key > q.key }) || ids != n * (n - 1) / 2 { wrong += 1 }
+            // Orders that contradict themselves may give any order, but every item once.
+            var xs = copy(b)
+            sort_by(mut xs, fn(_, _) { true })
+            sort_by(mut xs, fn(p, q) { mixed(p) & 1 == mixed(q) & 1 })
+            var sum = 0
+            for i in 0..n { sum += mixed(xs[i]) - mixed(b[i]) }
+            if sum != 0 { wrong += 1 }
+        }
+    }
+    print(wrong)
+    //> 0
+    // What is no number at all goes to the ends, and the others are in order between.
+    let zero = 0.0
+    let nan = zero / zero
+    var f = [3.0, nan, -1.0, -0.0, 0.0, 1.0 / zero, -1.0 / zero, -nan, 2.5]
+    sort(mut f)
+    print(f[1..8])
+    //> [-inf, -1.0, -0.0, 0.0, 2.5, 3.0, inf]
+    print("{f[0] != f[0]} {f[8] != f[8]}")
+    //> true true
+    // Owned values, and text.
+    var words: [str] = []
+    for v in make(0, 3000) { push(mut words, "{v}") }
+    sort(mut words)
+    print("{right(words, fn(p, q) { p < q })} {len(words)}")
+    //> true 3000
+    var boxes: [box i64] = []
+    for v in make(4, 3000) { push(mut boxes, box v) }
+    sort_by(mut boxes, fn(p, q) { p < q })
+    print("{right(boxes, fn(p, q) { p < q })} {len(boxes)}")
+    //> true 3000
+    // Short lists: by columns, with orders that contradict themselves, and not a number
+    // anywhere.
+    wrong = 0
+    for n in 0..50 {
+        let b = make(1, n)
+        var columns: soa [Two] = []
+        var owned: [box i64] = []
+        for v in b {
+            push(mut columns, Two { a: v as i32, b: !v as i32 })
+            push(mut owned, box v)
+        }
+        sort_by(mut columns, fn(p, q) { p.a < q.a })
+        for i in 0..n {
+            if columns[i].b != !columns[i].a || i > 0 && columns[i].a < columns[i - 1].a { wrong += 1 }
+        }
+        sort_by(mut owned, fn(p, q) { mixed(p) & 1 == mixed(q) & 1 })
+        sort_by(mut owned, fn(_, _) { true })
+        var sum = 0
+        for i in 0..n { sum += mixed(owned[i]) - mixed(b[i]) }
+        if sum != 0 { wrong += 1 }
+        for kind in 0..17 {
+            var some: [f64] = []
+            for v in make(kind, n) { push(mut some, if v & 7 == 3 { nan } else if v & 7 == 5 { -0.0 } else if v & 7 == 6 { 0.0 } else { v as f64 }) }
+            var numbers: [f64] = []
+            for x in some { if x == x { push(mut numbers, x) } }
+            sort(mut some)
+            sort(mut numbers)
+            var (from, to) = (0, n)
+            while from < n && some[from] != some[from] { from += 1 }
+            while to > from && some[to - 1] != some[to - 1] { to -= 1 }
+            if some[from..to] != numbers || !right(numbers, fn(p, q) { p < q }) { wrong += 1 }
+        }
+    }
+    print(wrong)
+    //> 0
+}

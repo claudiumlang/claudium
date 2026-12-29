@@ -1,0 +1,59 @@
+//> ok
+//skip wasm
+// The jar of "std/cookies", by its rules and with a server.
+import "std/cookies"
+import "std/http"
+import "std/net"
+import "std/text"
+import "std/thread"
+
+fn check(ok: bool, what: str) { if !ok { panic(what) } }
+/// What is sent to `to` after `from` set this.
+fn after(from: str, set: str, to: str) -> str {
+    var c = new_cookies()
+    keep_cookies(mut c, from, [("X", "y"), ("set-cookie", copy(set))])
+    cookies_for(c, to)
+}
+fn page(r: Request) -> Response {
+    let had = copy(unwrap_or(header(r.headers, "Cookie"), "-"))
+    match r.path {
+        "/in" => Response { status: 302, headers: [("Location", "/home"), ("Set-Cookie", "id=7; Path=/"), ("Set-Cookie", "in=1")], body: "" }
+        "/out" => Response { status: 200, headers: [("Set-Cookie", "id=; Path=/; Max-Age=0")], body: had }
+        _ => response(200, "text/plain", had)
+    }
+}
+fn main() {
+    let (a, b) = ("http://www.example.com/shop/list?x", "https://www.example.com/shop/list")
+    check(after(a, "k=v", a) == "k=v" && after(a, " k = v=w ; x", a) == "k=v=w", "simple")
+    check(after(a, "k=v", "http://WWW.example.com/shop") == "k=v" && after(a, "k=v", "http://www.example.com/shopping") == "", "default path")
+    check(after(a, "k=v; path=/other", a) == "" && after(a, "k=v; Path=/", "http://www.example.com") == "k=v", "path")
+    check(after(a, "k=v", "http://a.www.example.com/shop/") == "" && after(a, "k=v", "http://example.com/shop/") == "", "only this host")
+    check(after(a, "k=v; Domain=.example.com; path=/", "http://api.Example.com/") == "k=v" && after(a, "k=v; domain=example.com", "http://badexample.com/shop/") == "", "a wide one")
+    for no in ["k=v; Domain=com", "k=v; Domain=other.com", "k=v; Domain=a.www.example.com", "=v", "kv", "k=v; Secure", "__Secure-k=v", "__Host-k=v; path=/", "k=v; Max-Age=0", "k=v; Expires=Thu, 01 Jan 1970 00:00:01 GMT"] { check(after(a, no, a) == "", no) }
+    check(after("http://127.0.0.1/", "k=v; Domain=0.0.1", "http://127.0.0.1/") == "" && after("http://127.0.0.1/", "k=v; Domain=127.0.0.1", "http://127.0.0.1/") == "k=v", "addresses have no parts")
+    check(after(b, "k=v; Secure", b) == "k=v" && after(b, "k=v; Secure", a) == "", "secure")
+    check(after(b, "__Host-k=v; Secure; Path=/", b) == "__Host-k=v" && after(b, "__Host-k=v; Secure", b) == "" && after(b, "__host-k=v; Secure; Path=/; Domain=example.com", b) == "", "promises")
+    check(after(a, "k=v; Max-Age=100; Expires=Thu, 01 Jan 1970 00:00:01 GMT", a) == "k=v" && after(a, "k=v; Max-Age=99999999999999", a) == "k=v", "age")
+    check(__cookie_date("Wed, 21 Oct 2015 07:28:00 GMT") == Some(1445412480) && __cookie_date("Sunday, 06-Nov-94 08:49:37 GMT") == Some(784111777) && __cookie_date("Sun Nov  6 08:49:37 1994") == Some(784111777), "dates")
+    for no in ["", "Wed, 31 Feb 2015 07:28:00 GMT", "21 Oct 2015", "21 Oct 2015 25:00:00", "1 1 1 1:1:1:1"] { check(__cookie_date(no) == None, no) }
+
+    var c = new_cookies()
+    keep_cookies(mut c, b, [("Set-Cookie", "s=1; Secure; Path=/")])
+    keep_cookies(mut c, a, [("Set-Cookie", "s=2; Path=/"), ("Set-Cookie", "s=2")])
+    check(cookies_for(c, b) == "s=1", "no page without encryption replaces a secure one")
+    keep_cookies(mut c, b, [("Set-Cookie", "t=1; Path=/"), ("Set-Cookie", "u=1"), ("Set-Cookie", "s=3; Path=/; Secure")])
+    check(cookies_for(c, b) == "u=1; t=1; s=3", "longest path first")
+    for i in 0..200 { keep_cookies(mut c, a, [("Set-Cookie", "n{i}=1")]) }
+    check(len(c.all) == 50, "{len(c.all)} for one host")
+
+    let l = unwrap(listen("127.0.0.1", 0))
+    let port = port_of(l)
+    let t = spawn(fn() { for _ in 0..4 { var (s, _) = unwrap(accept(l)); _ = serve_connection(mut s, 1000, page) } })
+    var jar = new_cookies()
+    let ask = fn(mut jar: Cookies, path: str) -> str { copy(unwrap(request_with(mut jar, "GET", "http://127.0.0.1:{port}{path}", [], "", 10.0, request_url)).body) }
+    check(ask(mut jar, "/in") == "id=7; in=1", "kept on the way")
+    check(ask(mut jar, "/out") == "id=7; in=1", "sent again")
+    check(ask(mut jar, "/") == "in=1", "taken back")
+    wait(t)
+    print("ok")
+}

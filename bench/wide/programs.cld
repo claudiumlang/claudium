@@ -1,0 +1,916 @@
+// Small typical programs, the same in both languages; see run.sh.
+import "std/time"
+import "std/text"
+import "std/map"
+import "std/queue"
+import "std/unicode"
+import "std/thread"
+import "std/io"
+fn measure(name: str, work: fn() -> i64) {
+    let only = args()
+    if len(only) > 0 && len(only[0]) > 0 && !has(name, only[0]) { return }
+    var best = 1.0e9
+    var spent = 0.0
+    var sum = 0
+    var runs = 0
+    while runs < 3 || spent < 0.06 && runs < 1000 {
+        let t = now()
+        sum = work()
+        let d = now() - t
+        best = min(best, d)
+        spent += d
+        runs += 1
+    }
+    eprint("{name}\t{best * 1.0e6:.2}\t{sum}")
+}
+fn next(mut x: u64) -> u64 {
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    x
+}
+
+// ---- numbers ----
+fn cell(i: i64, j: i64) -> f64 { 1.0 / ((i + j) * (i + j + 1) / 2 + i + 1) as f64 }
+fn times(v: [f64], mut out: [f64], turned: bool) {
+    for i in 0..len(out) {
+        var s = 0.0
+        for j in 0..len(v) { s += if turned { cell(j, i) } else { cell(i, j) } * v[j] }
+        out[i] = s
+    }
+}
+fn spectral(n: i64) -> f64 {
+    var u = list(n, 1.0)
+    var v = list(n, 0.0)
+    var t = list(n, 0.0)
+    for _ in 0..5 {
+        times(u, mut t, false)
+        times(t, mut v, true)
+        times(v, mut t, false)
+        times(t, mut u, true)
+    }
+    var a = 0.0
+    var b = 0.0
+    for i in 0..n { a += u[i] * v[i]; b += v[i] * v[i] }
+    sqrt(a / b)
+}
+fn lu(m: [[f64]]) -> f64 {
+    var a = copy(m)
+    let n = len(a)
+    for k in 0..n {
+        for i in k + 1..n {
+            let f = a[i][k] / a[k][k]
+            a[i][k] = f
+            for j in k + 1..n { a[i][j] = a[i][j] - f * a[k][j] }
+        }
+    }
+    var d = 1.0
+    for k in 0..n { d *= a[k][k] / 100.0 }
+    d
+}
+fn lu_flat(m: [f64], n: i64) -> f64 {
+    var a = copy(m)
+    for k in 0..n {
+        for i in k + 1..n {
+            let f = a[i * n + k] / a[k * n + k]
+            a[i * n + k] = f
+            for j in k + 1..n { a[i * n + j] -= f * a[k * n + j] }
+        }
+    }
+    var d = 1.0
+    for k in 0..n { d *= a[k * n + k] / 100.0 }
+    d
+}
+fn floyd(d0: [i32], n: i64) -> i64 {
+    var d = copy(d0)
+    for k in 0..n { for i in 0..n { for j in 0..n {
+        let t = d[i * n + k] + d[k * n + j]
+        if t < d[i * n + j] { d[i * n + j] = t }
+    } } }
+    var s = 0
+    for v in d { s += v as i64 }
+    s
+}
+fn dot8(a: [i8], b: [i8]) -> i32 {
+    var s: i32 = 0
+    for i in 0..len(a) { s += a[i] as i32 * b[i] as i32 }
+    s
+}
+fn matvec8(m: [i8], v: [i8], mut out: [i32]) {
+    let n = len(v)
+    for r in 0..len(out) {
+        out[r] = dot8(m[r * n..r * n + n], v)
+    }
+}
+fn matvec32(m: [f32], v: [f32], mut out: [f32]) {
+    for i in 0..len(out) { out[i] = 0.0 }
+    for c in 0..len(v) { for r in 0..len(out) { out[r] += m[c * len(out) + r] * v[c] } }
+}
+struct M4 { m: [[f32; 4]; 4] }
+fn *(a: M4, b: M4) -> M4 {
+    var o = M4 { m: [[0.0; 4]; 4] }
+    for i in 0..4 { for j in 0..4 { for k in 0..4 { o.m[i][j] += a.m[i][k] * b.m[k][j] } } }
+    o
+}
+struct V3 { x: f64, y: f64, z: f64 }
+fn +(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+fn -(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+fn *(a: V3, k: f64) -> V3 { V3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+fn dot3(a: V3, b: V3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn unit3(a: V3) -> V3 { a * (1.0 / sqrt(dot3(a, a))) }
+struct Ball { at: V3, r: f64, light: f64 }
+fn strike(b: Ball, from: V3, to: V3) -> Option<f64> {
+    let l = b.at - from
+    let t = dot3(l, to)
+    let d = dot3(l, l) - t * t
+    if d > b.r * b.r { return None }
+    let h = sqrt(b.r * b.r - d)
+    if t - h > 0.001 { Some(t - h) } else { None }
+}
+fn trace(balls: [Ball], from: V3, to: V3, depth: i64) -> f64 {
+    var best = 1.0e30
+    var hit = -1
+    for i, b in balls { if strike(b, from, to) is Some(t) && t < best { best = t; hit = i } }
+    if hit < 0 { return 0.1 }
+    let p = from + to * best
+    let n = unit3(p - balls[hit].at)
+    let c = max(dot3(n, unit3(V3 { x: 1.0, y: 1.0, z: -1.0 })), 0.0) * balls[hit].light
+    if depth == 0 { return c }
+    c * 0.7 + 0.3 * trace(balls, p, unit3(to - n * (2.0 * dot3(to, n))), depth - 1)
+}
+fn rays(balls: [Ball]) -> f64 {
+    var s = 0.0
+    for y in 0..60 { for x in 0..60 { s += trace(balls, V3 { x: 0.0, y: 0.0, z: -5.0 }, unit3(V3 { x: (x - 30) as f64 / 30.0, y: (y - 30) as f64 / 30.0, z: 1.0 }), 3) } }
+    s
+}
+fn fft(mut re: [f64], mut im: [f64], cs: [f64], sn: [f64]) {
+    let n = len(re)
+    var j = 0
+    for i in 1..n {
+        var bit = n >> 1
+        while j & bit != 0 { j ^= bit; bit >>= 1 }
+        j ^= bit
+        if i < j { swap(mut re, i, j); swap(mut im, i, j) }
+    }
+    var size = 2
+    while size <= n {
+        let half = size / 2
+        let step = n / size
+        for at in 0..n by size {
+            for k in 0..half {
+                let (c, s) = (cs[k * step], sn[k * step])
+                let (a, b) = (at + k, at + k + half)
+                let x = re[b] * c - im[b] * s
+                let y = re[b] * s + im[b] * c
+                re[b] = re[a] - x
+                im[b] = im[a] - y
+                re[a] += x
+                im[a] += y
+            }
+        }
+        size *= 2
+    }
+}
+fn mandel32(n: i64) -> i64 {
+    var s = 0
+    for y in 0..n { for x in 0..n {
+        let cr = x as f32 * 3.0 / n as f32 - 2.0
+        let ci = y as f32 * 2.0 / n as f32 - 1.0
+        var zr: f32 = 0.0
+        var zi: f32 = 0.0
+        var k = 0
+        while k < 100 && zr * zr + zi * zi < 4.0 { let t = zr * zr - zi * zi + cr; zi = 2.0 * zr * zi + ci; zr = t; k += 1 }
+        s += k
+    } }
+    s
+}
+fn powmod(b0: u64, e0: u64, m: u64) -> u64 {
+    var (b, e, r) = (b0 % m, e0, 1 as u64)
+    while e > 0 { if e & 1 == 1 { r = r * b % m }; b = b * b % m; e >>= 1 }
+    r
+}
+fn factors(n0: i64) -> i64 {
+    var (n, d, s) = (n0, 2, 0)
+    while d * d <= n { while n % d == 0 { s += d; n /= d }; d += 1 }
+    if n > 1 { s += n }
+    s
+}
+
+// ---- puzzles ----
+fn fannkuch(n: i64) -> i64 {
+    var p = list(n, 0)
+    for i in 0..n { p[i] = i }
+    var q = list(n, 0)
+    var count = list(n, 0)
+    var (most, sum, sign, r) = (0, 0, 1, n)
+    while true {
+        while r != 1 { count[r - 1] = r; r -= 1 }
+        for i in 0..n { q[i] = p[i] }
+        var flips = 0
+        while q[0] != 0 {
+            let k = q[0] + 1
+            for i in 0..k / 2 { swap(mut q, i, k - 1 - i) }
+            flips += 1
+        }
+        most = max(most, flips)
+        sum += sign * flips
+        sign = -sign
+        while true {
+            if r == n { return sum * 100 + most }
+            let first = p[0]
+            for i in 0..r { p[i] = p[i + 1] }
+            p[r] = first
+            count[r] -= 1
+            if count[r] > 0 { break }
+            r += 1
+        }
+    }
+    0
+}
+fn queens(mut cols: [bool], mut up: [bool], mut down: [bool], row: i64, n: i64) -> i64 {
+    if row == n { return 1 }
+    var c = 0
+    for i in 0..n {
+        if !cols[i] && !up[row + i] && !down[row + n - i] {
+            cols[i] = true
+            up[row + i] = true
+            down[row + n - i] = true
+            c += queens(mut cols, mut up, mut down, row + 1, n)
+            cols[i] = false
+            up[row + i] = false
+            down[row + n - i] = false
+        }
+    }
+    c
+}
+fn sudoku_ok(b: [u8], at: i64, v: u8) -> bool {
+    let (r, c) = (at / 9, at % 9)
+    for i in 0..9 {
+        if b[r * 9 + i] == v || b[i * 9 + c] == v || b[(r / 3 * 3 + i / 3) * 9 + c / 3 * 3 + i % 3] == v { return false }
+    }
+    true
+}
+fn sudoku(mut b: [u8], from: i64, mut steps: i64) -> bool {
+    var at = from
+    while at < 81 && b[at] != 0 { at += 1 }
+    if at == 81 { return true }
+    for v in 1..10 {
+        steps += 1
+        if sudoku_ok(b, at, v as u8) {
+            b[at] = v as u8
+            if sudoku(mut b, at + 1, mut steps) { return true }
+            b[at] = 0
+        }
+    }
+    false
+}
+fn permute(mut xs: [i64], k: i64, f: fn([i64])) {
+    if k == len(xs) { f(xs); return }
+    for i in k..len(xs) {
+        swap(mut xs, k, i)
+        permute(mut xs, k + 1, f)
+        swap(mut xs, k, i)
+    }
+}
+fn life(g: [[u8]]) -> [[u8]] {
+    let h = len(g)
+    let w = len(g[0])
+    var out = list(h, list(w, 0 as u8))
+    for y in 0..h { for x in 0..w {
+        var n: u8 = 0
+        for dy in [h - 1, 0, 1] { for dx in [w - 1, 0, 1] {
+            if dx != 0 || dy != 0 { n += g[(y + dy) % h][(x + dx) % w] }
+        } }
+        out[y][x] = if n == 3 || n == 2 && g[y][x] == 1 { 1 } else { 0 }
+    } }
+    out
+}
+fn life_inner(g: [[u8]]) -> [[u8]] {
+    var out = copy(g)
+    for y in 1..len(g) - 1 { for x in 1..len(g[y]) - 1 {
+        let n = g[y - 1][x - 1] + g[y - 1][x] + g[y - 1][x + 1] + g[y][x - 1] + g[y][x + 1] + g[y + 1][x - 1] + g[y + 1][x] + g[y + 1][x + 1]
+        out[y][x] = (n == 3 || n == 2 && g[y][x] == 1) as u8
+    } }
+    out
+}
+fn total8(g: [[u8]]) -> i64 { var s = 0; for r in g { for v in r { s += v as i64 } }; s }
+fn levenshtein(a: str, b: str) -> i64 {
+    var row = list(len(b) + 1, 0)
+    for j in 0..=len(b) { row[j] = j }
+    for i in 0..len(a) {
+        var last = row[0]
+        row[0] = i + 1
+        for j in 0..len(b) {
+            let old = row[j + 1]
+            row[j + 1] = min(min(row[j], old) + 1, last + (a[i] != b[j]) as i64)
+            last = old
+        }
+    }
+    row[len(b)]
+}
+fn common_part(a: str, b: str) -> i64 {
+    var t = list(len(a) + 1, list(len(b) + 1, 0 as i32))
+    for i in 1..=len(a) { for j in 1..=len(b) {
+        t[i][j] = if a[i - 1] == b[j - 1] { t[i - 1][j - 1] + 1 } else { max(t[i - 1][j], t[i][j - 1]) }
+    } }
+    t[len(a)][len(b)] as i64
+}
+fn knapsack(w: [i64], v: [i64], room: i64) -> i64 {
+    var best = list(room + 1, 0)
+    for i in 0..len(w) { for r in w[i]..=room by 1 { let k = room - (r - w[i]); best[k] = max(best[k], best[k - w[i]] + v[i]) } }
+    best[room]
+}
+fn sieve_bits(n: i64) -> i64 {
+    var b = list(n / 64 + 1, 0xFFFFFFFFFFFFFFFF as u64)
+    var c = 0
+    for i in 2..n {
+        if b[i >> 6] >> i & 1 == 1 {
+            c += 1
+            var j = i * i
+            while j < n { b[j >> 6] &= !(1 << j); j += i }
+        }
+    }
+    c
+}
+
+// ---- text ----
+enum Token { Num(f64), Name(str), Sign(u8) }
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn is_name(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+fn tokens(s: str) -> [Token] {
+    var out: [Token] = []
+    var i = 0
+    while i < len(s) {
+        let c = s[i]
+        if c == ' ' || c == '\n' { i += 1; continue }
+        let from = i
+        if is_digit(c) {
+            var v = 0.0
+            while i < len(s) && is_digit(s[i]) { v = v * 10.0 + (s[i] - '0') as f64; i += 1 }
+            push(mut out, Num(v))
+        } else if is_name(c) {
+            while i < len(s) && (is_name(s[i]) || is_digit(s[i])) { i += 1 }
+            push(mut out, Name(copy(s[from..i])))
+        } else { push(mut out, Sign(c)); i += 1 }
+    }
+    out
+}
+struct Reader { s: str, at: i64 }
+fn look_at(r: Reader) -> u8 { if r.at < len(r.s) { r.s[r.at] } else { 0 } }
+fn skip(mut r: Reader) { while look_at(r) == ' ' || look_at(r) == '\n' { r.at += 1 } }
+fn factor(mut r: Reader) -> Result<i64, str> {
+    skip(mut r)
+    if look_at(r) == '(' {
+        r.at += 1
+        let v = expression(mut r)?
+        skip(mut r)
+        if look_at(r) != ')' { return Err("expected )") }
+        r.at += 1
+        return Ok(v)
+    }
+    if !is_digit(look_at(r)) { return Err("expected a number at {r.at}") }
+    var v = 0
+    while is_digit(look_at(r)) { v = v * 10 + (look_at(r) - '0') as i64; r.at += 1 }
+    Ok(v)
+}
+fn term(mut r: Reader) -> Result<i64, str> {
+    var v = factor(mut r)?
+    while true {
+        skip(mut r)
+        let c = look_at(r)
+        if c != '*' && c != '/' { return Ok(v) }
+        r.at += 1
+        let w = factor(mut r)?
+        if c == '*' { v *= w } else { if w == 0 { return Err("divided by zero") }; v /= w }
+    }
+    Ok(v)
+}
+fn expression(mut r: Reader) -> Result<i64, str> {
+    var v = term(mut r)?
+    while true {
+        skip(mut r)
+        let c = look_at(r)
+        if c != '+' && c != '-' { return Ok(v) }
+        r.at += 1
+        let w = term(mut r)?
+        if c == '+' { v += w } else { v -= w }
+    }
+    Ok(v)
+}
+enum Ex { Val(i64), Var(i64), Add(box Ex, box Ex), Mul(box Ex, box Ex), If(box Ex, box Ex, box Ex) }
+fn grow_ex(depth: i64, mut x: u64) -> Ex {
+    let r = next(mut x) % 8
+    if depth == 0 { return if r < 4 { Val(r as i64) } else { Var(r as i64 - 4) } }
+    if r < 4 { Add(grow_ex(depth - 1, mut x), grow_ex(depth - 1, mut x)) } else if r < 7 { Mul(grow_ex(depth - 1, mut x), grow_ex(depth - 1, mut x)) } else { If(grow_ex(depth - 1, mut x), grow_ex(depth - 1, mut x), grow_ex(depth - 1, mut x)) }
+}
+fn eval(e: Ex, vars: [i64]) -> i64 {
+    match e {
+        Val(v) => v
+        Var(i) => vars[i]
+        Add(a, b) => eval(a, vars) + eval(b, vars)
+        Mul(a, b) => eval(a, vars) * eval(b, vars)
+        If(c, a, b) => if eval(c, vars) > 0 { eval(a, vars) } else { eval(b, vars) }
+    }
+}
+enum Json { Nul, Boo(bool), Number(f64), Txt(str), Arr([Json]), Obj([(str, Json)]) }
+fn json_string(mut r: Reader) -> Option<str> {
+    r.at += 1
+    var out = ""
+    while true {
+        let c = look_at(r)
+        r.at += 1
+        if c == '"' { return Some(out) }
+        if c == 0 { return None }
+        if c == '\\' {
+            let e = look_at(r)
+            r.at += 1
+            push_byte(mut out, match e { 'n' => '\n', 't' => '\t', _ => e })
+        } else { push_byte(mut out, c) }
+    }
+    None
+}
+fn json_value(mut r: Reader) -> Option<Json> {
+    skip(mut r)
+    let c = look_at(r)
+    if c == '\{' {
+        var out: [(str, Json)] = []
+        r.at += 1
+        skip(mut r)
+        if look_at(r) == '\}' { r.at += 1; return Some(Obj(out)) }
+        while true {
+            skip(mut r)
+            if look_at(r) != '"' { return None }
+            let k = json_string(mut r)?
+            skip(mut r)
+            if look_at(r) != ':' { return None }
+            r.at += 1
+            push(mut out, (k, json_value(mut r)?))
+            skip(mut r)
+            let d = look_at(r)
+            r.at += 1
+            if d == '\}' { return Some(Obj(out)) }
+            if d != ',' { return None }
+        }
+    }
+    if c == '[' {
+        var out: [Json] = []
+        r.at += 1
+        skip(mut r)
+        if look_at(r) == ']' { r.at += 1; return Some(Arr(out)) }
+        while true {
+            push(mut out, json_value(mut r)?)
+            skip(mut r)
+            let d = look_at(r)
+            r.at += 1
+            if d == ']' { return Some(Arr(out)) }
+            if d != ',' { return None }
+        }
+    }
+    if c == '"' { return Some(Txt(json_string(mut r)?)) }
+    for w in ["null", "true", "false"] {
+        if starts_with(r.s[r.at..], w) { r.at += len(w); return Some(if w == "null" { Nul } else { Boo(w == "true") }) }
+    }
+    let from = r.at
+    while is_digit(look_at(r)) || look_at(r) == '-' || look_at(r) == '.' { r.at += 1 }
+    Some(Number(parse_float(r.s[from..r.at])?))
+}
+fn json_quote(mut o: str, s: str) {
+    push_byte(mut o, '"')
+    for c in s { match c { '"' => push_str(mut o, "\\\""), '\\' => push_str(mut o, "\\\\"), '\n' => push_str(mut o, "\\n"), _ => push_byte(mut o, c) } }
+    push_byte(mut o, '"')
+}
+fn json_write(mut o: str, j: Json) {
+    match j {
+        Nul => push_str(mut o, "null")
+        Boo(b) => push_str(mut o, if b { "true" } else { "false" })
+        Number(v) => push_str(mut o, "{v}")
+        Txt(s) => json_quote(mut o, s)
+        Arr(xs) => {
+            push_byte(mut o, '[')
+            for i, x in xs { if i > 0 { push_byte(mut o, ',') }; json_write(mut o, x) }
+            push_byte(mut o, ']')
+        }
+        Obj(xs) => {
+            push_byte(mut o, '\{')
+            for i, x in xs { if i > 0 { push_byte(mut o, ',') }; json_quote(mut o, x.0); push_byte(mut o, ':'); json_write(mut o, x.1) }
+            push_byte(mut o, '\}')
+        }
+    }
+}
+fn json_size(j: Json) -> i64 {
+    match j { Nul => 1, Boo(_) => 1, Number(v) => v as i64 & 7, Txt(s) => len(s), Arr(xs) => { var n = 0; for x in xs { n += json_size(x) }; n }, Obj(xs) => { var n = 0; for x in xs { n += len(x.0) + json_size(x.1) }; n } }
+}
+const K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]
+fn turn(x: u32, n: u32) -> u32 { x >> n | x << 32 - n }
+fn sha_block(mut h: [u32; 8], b: [u8]) {
+    var w: [u32; 64] = [0; 64]
+    for i in 0..16 { w[i] = b[i * 4] as u32 << 24 | b[i * 4 + 1] as u32 << 16 | b[i * 4 + 2] as u32 << 8 | b[i * 4 + 3] as u32 }
+    for i in 16..64 {
+        let s0 = turn(w[i - 15], 7) ^ turn(w[i - 15], 18) ^ w[i - 15] >> 3
+        let s1 = turn(w[i - 2], 17) ^ turn(w[i - 2], 19) ^ w[i - 2] >> 10
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1
+    }
+    var s = h
+    for i in 0..64 {
+        let t1 = s[7] + (turn(s[4], 6) ^ turn(s[4], 11) ^ turn(s[4], 25)) + (s[4] & s[5] ^ !s[4] & s[6]) + K[i] + w[i]
+        let t2 = (turn(s[0], 2) ^ turn(s[0], 13) ^ turn(s[0], 22)) + (s[0] & s[1] ^ s[0] & s[2] ^ s[1] & s[2])
+        s[7] = s[6]
+        s[6] = s[5]
+        s[5] = s[4]
+        s[4] = s[3] + t1
+        s[3] = s[2]
+        s[2] = s[1]
+        s[1] = s[0]
+        s[0] = t1 + t2
+    }
+    for i in 0..8 { h[i] += s[i] }
+}
+fn crc_table() -> [u32; 256] {
+    var t: [u32; 256] = [0; 256]
+    for i in 0..256 { var c = i as u32; for _ in 0..8 { c = if c & 1 == 1 { 0xEDB88320 ^ c >> 1 } else { c >> 1 } }; t[i] = c }
+    t
+}
+const CRC: [u32; 256] = crc_table()
+const B64: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+fn to_base64(s: str) -> str {
+    var o = ""
+    for i in 0..len(s) - 2 by 3 {
+        let v = s[i] as i64 << 16 | s[i + 1] as i64 << 8 | s[i + 2] as i64
+        push_byte(mut o, B64[v >> 18])
+        push_byte(mut o, B64[v >> 12 & 63])
+        push_byte(mut o, B64[v >> 6 & 63])
+        push_byte(mut o, B64[v & 63])
+    }
+    o
+}
+fn from_base64(s: str) -> [u8] {
+    var back: [u8; 256] = [255; 256]
+    for i, c in B64 { back[c as i64] = i as u8 }
+    var o: [u8] = []
+    var v: u32 = 0
+    var bits = 0
+    for c in s {
+        let d = back[c as i64]
+        if d == 255 { continue }
+        v = v << 6 | d as u32
+        bits += 6
+        if bits >= 8 { bits -= 8; push(mut o, (v >> bits as u32) as u8) }
+    }
+    o
+}
+fn roman(n0: i64) -> str {
+    var n = n0
+    var o = ""
+    for p in [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")] {
+        while n >= p.0 { push_str(mut o, p.1); n -= p.0 }
+    }
+    o
+}
+fn runs(s: str) -> str {
+    var o = ""
+    var i = 0
+    while i < len(s) {
+        var j = i
+        while j < len(s) && s[j] == s[i] { j += 1 }
+        push_byte(mut o, s[i])
+        push_str(mut o, "{j - i}")
+        i = j
+    }
+    o
+}
+
+// ---- data ----
+fn bfs(g: [[i64]], from: i64) -> i64 {
+    var far = list(len(g), -1)
+    var q: Queue<i64> = new_queue()
+    far[from] = 0
+    enqueue(mut q, from)
+    var s = 0
+    while dequeue(mut q) is Some(v) {
+        s += far[v]
+        for w in g[v] { if far[w] < 0 { far[w] = far[v] + 1; enqueue(mut q, w) } }
+    }
+    s
+}
+fn dfs(g: [[i64]], v: i64, mut seen: [bool], mut out: [i64]) {
+    if seen[v] { return }
+    seen[v] = true
+    for w in g[v] { dfs(g, w, mut seen, mut out) }
+    push(mut out, v)
+}
+fn dijkstra(g: [[i64]], from: i64) -> i64 {
+    var far = list(len(g), 1 << 60)
+    var h = new_heap(fn(a: (i64, i64), b: (i64, i64)) { a.0 < b.0 || a.0 == b.0 && a.1 < b.1 })
+    far[from] = 0
+    heap_push(mut h, (0, from))
+    var s = 0
+    while heap_pop(mut h) is Some(p) {
+        let (d, v) = p
+        if d > far[v] { continue }
+        s += d
+        for w in g[v] {
+            let e = d + (v * 7 + w * 13) % 100 + 1
+            if e < far[w] { far[w] = e; heap_push(mut h, (e, w)) }
+        }
+    }
+    s
+}
+struct Link { key: i64, val: i64, prev: i64, next: i64 }
+struct Lru { at: Map<i64, i64>, links: [Link], first: i64, last: i64, room: i64 }
+fn unlink(mut c: Lru, i: i64) {
+    let l = c.links[i]
+    if l.prev >= 0 { c.links[l.prev].next = l.next } else { c.first = l.next }
+    if l.next >= 0 { c.links[l.next].prev = l.prev } else { c.last = l.prev }
+}
+fn to_front(mut c: Lru, i: i64) {
+    c.links[i].prev = -1
+    c.links[i].next = c.first
+    if c.first >= 0 { c.links[c.first].prev = i } else { c.last = i }
+    c.first = i
+}
+fn lru_get(mut c: Lru, k: i64) -> Option<i64> {
+    let i = get(c.at, k)?
+    unlink(mut c, i)
+    to_front(mut c, i)
+    Some(c.links[i].val)
+}
+fn lru_put(mut c: Lru, k: i64, v: i64) {
+    if len(c.links) < c.room {
+        push(mut c.links, Link { key: k, val: v, prev: -1, next: -1 })
+        let i = len(c.links) - 1
+        set(mut c.at, k, i)
+        to_front(mut c, i)
+        return
+    }
+    let i = c.last
+    unlink(mut c, i)
+    _ = delete(mut c.at, c.links[i].key)
+    c.links[i].key = k
+    c.links[i].val = v
+    set(mut c.at, k, i)
+    to_front(mut c, i)
+}
+enum Op { Push(i64), Load(i64), Store(i64), Plus, Minus, Less, Jump(i64), Unless(i64), Stop }
+fn run_ops(code: [Op], n: i64) -> i64 {
+    var stack: [i64] = []
+    var vars = [n, 0, 0, 0]
+    var at = 0
+    while true {
+        let op = code[at]
+        at += 1
+        match op {
+            Push(v) => push(mut stack, v)
+            Load(i) => push(mut stack, vars[i])
+            Store(i) => vars[i] = unwrap(pop(mut stack))
+            Plus => { let b = unwrap(pop(mut stack)); let a = unwrap(pop(mut stack)); push(mut stack, a + b) }
+            Minus => { let b = unwrap(pop(mut stack)); let a = unwrap(pop(mut stack)); push(mut stack, a - b) }
+            Less => { let b = unwrap(pop(mut stack)); let a = unwrap(pop(mut stack)); push(mut stack, (a < b) as i64) }
+            Jump(t) => at = t
+            Unless(t) => if unwrap(pop(mut stack)) == 0 { at = t }
+            Stop => return vars[1]
+        }
+    }
+    0
+}
+fn run_bytes(code: [u8], n: i64) -> i64 {
+    var r: [i64; 16] = [0; 16]
+    r[0] = n
+    var at = 0
+    while true {
+        let (op, a, b) = (code[at], (code[at + 1] & 15) as i64, (code[at + 2] & 15) as i64)
+        at += 3
+        match op {
+            0 => r[a] += r[b]
+            1 => r[a] -= r[b]
+            2 => r[a] = b
+            3 => if r[a] != 0 { at = b * 3 }
+            4 => r[a] ^= r[b]
+            5 => r[a] = r[a] * r[b]
+            6 => r[a] = r[a] >> 1
+            _ => return r[a]
+        }
+    }
+    0
+}
+struct Person { name: str, age: i64, city: str }
+struct Node { key: i64, left: Option<box Node>, right: Option<box Node> }
+fn add_node(mut t: Option<box Node>, k: i64) {
+    match mut t {
+        Some(n) => if k < n.key { add_node(mut n.left, k) } else { add_node(mut n.right, k) }
+        None => t = Some(box Node { key: k, left: None, right: None })
+    }
+}
+fn has_node(t: Option<box Node>, k: i64) -> bool {
+    match t { Some(n) => if k == n.key { true } else if k < n.key { has_node(n.left, k) } else { has_node(n.right, k) }, None => false }
+}
+fn depth_of(t: Option<box Node>) -> i64 { match t { Some(n) => 1 + max(depth_of(n.left), depth_of(n.right)), None => 0 } }
+struct Big { a: [i64; 32], n: i64 }
+fn change(move b: Big, k: i64) -> Big { b.a[k & 31] += k; b.n += 1; b }
+interface Group {
+    fn none() -> Self
+    fn both(self, other: Self) -> Self
+}
+struct Most { v: i64 }
+struct Sum { v: i64 }
+impl Group for Most { fn none() -> Most { Most { v: -1 } } fn both(self, o: Most) -> Most { Most { v: max(self.v, o.v) } } }
+impl Group for Sum { fn none() -> Sum { Sum { v: 0 } } fn both(self, o: Sum) -> Sum { Sum { v: self.v + o.v } } }
+impl<A: Group, B: Group> Group for (A, B) { fn none() -> (A, B) { (none(), none()) } fn both(self, o: (A, B)) -> (A, B) { (both(self.0, o.0), both(self.1, o.1)) } }
+fn fold_all<T: Group>(xs: [T]) -> T { var s: T = none(); for x in xs { s = both(s, x) }; s }
+fn filter<T>(xs: [T], f: fn(T) -> bool) -> [T] { var o: [T] = []; for x in xs { if f(x) { push(mut o, copy(x)) } }; o }
+fn map_all<T, R>(xs: [T], f: fn(T) -> R) -> [R] { var o: [R] = []; for x in xs { push(mut o, f(x)) }; o }
+fn half(x: i64) -> Option<i64> { if x % 2 == 0 { Some(x / 2) } else { None } }
+fn eighth(x: i64) -> Option<i64> { let a = half(x)?; let b = half(a)?; half(b) }
+fn checked(x: i64) -> Result<i64, str> { if x % 1000 == 999 { Err("bad number {x}") } else { Ok(x + 1) } }
+fn three(x: i64) -> Result<i64, str> { let a = checked(x)?; let b = checked(a)?; Ok(a + b) }
+fn sum_halves(xs: [i64]) -> i64 { if len(xs) <= 4 { var s = 0; for x in xs { s += x }; return s }; let m = len(xs) / 2; sum_halves(xs[..m]) + sum_halves(xs[m..]) }
+fn merge_sort(mut xs: [i64], mut room: [i64], from: i64, to: i64) {
+    if to - from <= 1 { return }
+    let m = (from + to) / 2
+    merge_sort(mut xs, mut room, from, m)
+    merge_sort(mut xs, mut room, m, to)
+    var (i, j) = (from, m)
+    for k in from..to {
+        if j >= to || i < m && xs[i] <= xs[j] { room[k] = xs[i]; i += 1 } else { room[k] = xs[j]; j += 1 }
+    }
+    for k in from..to { xs[k] = room[k] }
+}
+fn quick(mut xs: [i64], lo: i64, hi: i64) {
+    if lo >= hi { return }
+    let p = xs[(lo + hi) / 2]
+    var (i, j) = (lo, hi)
+    while i <= j {
+        while xs[i] < p { i += 1 }
+        while xs[j] > p { j -= 1 }
+        if i <= j { swap(mut xs, i, j); i += 1; j -= 1 }
+    }
+    quick(mut xs, lo, j)
+    quick(mut xs, i, hi)
+}
+fn insertion(mut xs: [i64]) { for i in 1..len(xs) { let v = xs[i]; var j = i; while j > 0 && xs[j - 1] > v { xs[j] = xs[j - 1]; j -= 1 }; xs[j] = v } }
+fn root(mut p: [i64], i: i64) -> i64 { var x = i; while p[x] != x { p[x] = p[p[x]]; x = p[x] }; x }
+struct Trie { kids: [i32; 26], end: bool }
+interface Beast { fn step(mut self, by: i64) -> i64 }
+struct Fast { at: i64 }
+struct Slow { at: i64, tired: i64 }
+impl Beast for Fast { fn step(mut self, by: i64) -> i64 { self.at += by * 2; self.at } }
+impl Beast for Slow { fn step(mut self, by: i64) -> i64 { self.tired += 1; self.at += by - self.tired % 2; self.at } }
+
+fn main() {
+    var x: u64 = 88172645463325252
+    var nums: [i64] = []
+    for _ in 0..100000 { push(mut nums, (next(mut x) >> 1) as i64) }
+    var small: [i64] = []
+    for v in nums { push(mut small, v % 1000) }
+    var bytes: [u8] = []
+    for v in nums { push(mut bytes, (v >> 8) as u8) }
+    var letters = ""
+    for v in nums { push_byte(mut letters, 'a' + (v % 26) as u8) }
+    var text = ""
+    let some = ["the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog"]
+    for i in 0..20000 { if nums[i] % 9 == 8 { push_str(mut text, "word{small[i]}") } else { push_str(mut text, some[nums[i] % 9]) }; push_byte(mut text, if i % 12 == 11 { '\n' } else { ' ' }) }
+
+    // Nobody can know these before the program runs.
+    let hundred = len(nums) / 1000
+    let eight = hundred / 12
+
+    // ---- numbers ----
+    measure("spectral norm", fn() { (spectral(hundred) * 1.0e9) as i64 })
+    var m: [[f64]] = []
+    var flat: [f64] = []
+    for r in 0..100 { var row: [f64] = []; for c in 0..100 { push(mut row, if r == c { 100.0 } else { small[r * 100 + c] as f64 / 100.0 }) }; extend(mut flat, row); push(mut m, row) }
+    measure("lu lists of lists", fn() { (lu(m) * 1.0e6) as i64 })
+    measure("lu flat", fn() { (lu_flat(flat, hundred) * 1.0e6) as i64 })
+    var far: [i32] = []
+    for i in 0..6400 { push(mut far, small[i] as i32 + 1) }
+    measure("floyd warshall", fn() { floyd(far, eight * 10) })
+    var m8: [i8] = []
+    for i in 0..65536 { push(mut m8, (nums[i] >> 9) as i8) }
+    measure("matrix vector i8", fn() { var o: [i32] = list(256, 0); matvec8(m8, m8[..256], mut o); var s = 0; for v in o { s += v as i64 }; s })
+    var mf: [f32] = []
+    for i in 0..65536 { push(mut mf, small[i] as f32) }
+    measure("matrix vector f32", fn() { var o: [f32] = list(256, 0.0); matvec32(mf, mf[..256], mut o); o[7] as i64 })
+    measure("matrix 4x4 product", fn() { var a = M4 { m: [[0.5; 4]; 4] }; var b = a; for i in 0..4 { for j in 0..4 { a.m[i][j] = small[i * 4 + j] as f32 / 4000.0 } }; for i in 0..5000 { b = b * a; b.m[i & 3][1] += 1.0 }; (b.m[2][3] * 1000.0) as i64 })
+    var balls: [Ball] = []
+    for i in 0..8 { push(mut balls, Ball { at: V3 { x: small[i] as f64 / 200.0 - 2.5, y: small[i + 10] as f64 / 200.0 - 2.5, z: small[i + 20] as f64 / 200.0 }, r: 0.5 + i as f64 / 10.0, light: 1.0 }) }
+    measure("ray tracing", fn() { (rays(balls) * 1.0e6) as i64 })
+    var cs: [f64] = []
+    var sn: [f64] = []
+    for i in 0..2048 { push(mut cs, small[i] as f64 / 1000.0); push(mut sn, small[i + 4000] as f64 / 1000.0) }
+    measure("fft 4096", fn() { var re: [f64] = []; for i in 0..4096 { push(mut re, small[i] as f64) }; var im = list(4096, 0.0); fft(mut re, mut im, cs, sn); (re[5] + im[9]) as i64 })
+    measure("mandelbrot f32", fn() { mandel32(hundred) })
+    measure("power mod", fn() { var s: u64 = 0; for v in small[..2000] { s += powmod(v as u64 + 2, 1000000005, 1000000007) }; s as i64 })
+    measure("factors", fn() { var s = 0; for i in 100000..100000 + hundred * 10 { s += factors(i) }; s })
+    measure("wrapping hash", fn() { var h: u64 = 0xcbf29ce484222325; for b in bytes { h = (h ^ b as u64) * 0x100000001b3 }; (h >> 1) as i64 })
+    measure("mix random", fn() { var (z, s) = (1 as u64, 0 as u64); for _ in 0..100000 { z += 0x9E3779B97F4A7C15; var y = z; y = (y ^ y >> 30) * 0xBF58476D1CE4E5B9; y = (y ^ y >> 27) * 0x94D049BB133111EB; s ^= y ^ y >> 31 }; (s >> 1) as i64 })
+    measure("convert numbers", fn() { var s = 0; for v in small { let f = v as f64 * 1.7; let g = f as f32; let i = g as i32; let b = i as u8; s += b as i64 + i as i16 as i64 }; s })
+    measure("convert f32 to u8", fn() { var o: [u8] = []; reserve(mut o, 65536); for v in mf { push(mut o, clamp(v * 0.3, 0.0, 255.0) as u8) }; o[100] as i64 + o[65535] as i64 })
+
+    // ---- puzzles ----
+    measure("fannkuch 8", fn() { fannkuch(eight) })
+    measure("queens 8", fn() { let n = eight; var a = list(n, false); var b = list(2 * n, false); var c = list(2 * n + 1, false); queens(mut a, mut b, mut c, 0, n) })
+    measure("sudoku", fn() { var b: [u8] = []; for c in "530070000600195000098000060800060003400803001700020006060000280000419005000080079" { push(mut b, c - '0') }; var s = 0; _ = sudoku(mut b, 0, mut s); s * 10 + b[80] as i64 })
+    measure("permutations", fn() { var s = 0; var p = [1, 2, 3, 4, 5, 6, 7, 8]; permute(mut p, 0, fn(q) { if q[0] < q[7] { s += q[3] } }); s })
+    var g: [[u8]] = []
+    for r in 0..100 { var row: [u8] = []; for c in 0..100 { push(mut row, (small[r * 100 + c] % 3 == 0) as u8) }; push(mut g, row) }
+    measure("life wrapped", fn() { var o = copy(g); for _ in 0..5 { o = life(o) }; total8(o) })
+    measure("life inner", fn() { var o = copy(g); for _ in 0..20 { o = life_inner(o) }; total8(o) })
+    measure("levenshtein", fn() { levenshtein(letters[..500], letters[500..1000]) })
+    measure("longest common part", fn() { common_part(letters[..500], letters[500..1000]) })
+    measure("knapsack", fn() { var w: [i64] = []; for v in small[..100] { push(mut w, v % 50 + 1) }; knapsack(w, small[100..200], 1000) })
+    measure("sieve bits", fn() { sieve_bits(hundred * 2000) })
+    measure("hanoi", fn() { hanoi(eight * 2, 0, 1, 2) })
+    measure("ackermann", fn() { ack(2, hundred * 3) })
+
+    // ---- text ----
+    var source = ""
+    for i in 0..4000 { push_str(mut source, "x{small[i]} = foo_{i % 10} * ({small[i + 1]} + y) ") }
+    measure("tokenizer", fn() { var n = 0; for t in tokens(source) { n += match t { Num(v) => v as i64, Name(s) => len(s), Sign(c) => c as i64 } }; n })
+    var sums = ""
+    for i in 0..3000 { push_str(mut sums, "{small[i]} * ({small[i + 1]} + {i} * 3) / {small[i + 2] + 1} - ") }
+    push_str(mut sums, "1")
+    measure("expression parser", fn() { var r = Reader { s: copy(sums), at: 0 }; match expression(mut r) { Ok(v) => v, Err(_) => -1 } })
+    let ex = grow_ex(11, mut x)
+    measure("expression tree", fn() { var s = 0; for i in 0..10 { s ^= eval(ex, [i, 2, 3, 4]) }; s })
+    var js = "["
+    for i in 0..1000 { push_str(mut js, "\{\"id\": {i}, \"name\": \"item {small[i]}\", \"tags\": [\"a\", \"bc\\n\"], \"price\": {small[i]}.5, \"ok\": true, \"none\": null\},") }
+    push_str(mut js, "0]")
+    measure("json read", fn() { var r = Reader { s: copy(js), at: 0 }; json_size(unwrap(json_value(mut r))) })
+    var jr = Reader { s: copy(js), at: 0 }
+    let tree = unwrap(json_value(mut jr))
+    measure("json write", fn() { var o = ""; json_write(mut o, tree); len(o) })
+    measure("sha256", fn() { var h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]; for i in 0..len(bytes) / 64 { sha_block(mut h, bytes[i * 64..i * 64 + 64]) }; h[3] as i64 })
+    measure("crc32 table", fn() { var c: u32 = 0xFFFFFFFF; for b in bytes { c = CRC[((c ^ b as u32) & 255) as i64] ^ c >> 8 }; c as i64 })
+    measure("base64 write", fn() { let o = to_base64(letters); len(o) + o[5] as i64 })
+    let coded = to_base64(letters)
+    measure("base64 read", fn() { let o = from_base64(coded); len(o) + o[5] as i64 })
+    measure("caesar", fn() { var o = copy(letters); for mut c in o { if c >= 'a' && c <= 'z' { c = (c - 'a' + 3) % 26 + 'a' } }; o[9] as i64 })
+    measure("roman numbers", fn() { var n = 0; for i in 1..2000 { n += len(roman(i)) }; n })
+    measure("run lengths", fn() { len(runs(letters[..30000])) })
+    measure("palindromes", fn() { var n = 0; for i in 0..50000 { var (a, b) = (i, i + 9); while a < b && letters[a] % 4 == letters[b] % 4 { a += 1; b -= 1 }; if a >= b { n += 1 } }; n })
+    measure("word count map", fn() { var m: Map<str, i64> = new_map(); for w in words(text) { let at = entry(mut m, copy(w), 0); m.vals[at] += 1 }; var s = 0; for i, k in m.keys { s += len(k) * m.vals[i] }; s })
+    measure("letter counts", fn() { var c = [0; 256]; for b in text { c[b as i64] += 1 }; c['o' as i64] * 1000 + c['e' as i64] })
+    measure("text classes", fn() { var (l, w, s) = (0, 0, false); for b in text { if b == '\n' { l += 1 }; let sp = b == ' ' || b == '\n'; if !sp && !s { w += 1 }; s = !sp }; l * 100000 + w })
+    measure("count pieces of text", fn() { var m: Map<str, i64> = new_map(); for i in 0..20000 { let at = entry(mut m, copy(letters[i..i + 3]), 0); m.vals[at] += 1 }; len(m.keys) })
+    measure("walk characters", fn() { var n = 0; for c in chars(text) { if is_letter(c) { n += c } }; n })
+    measure("text backwards", fn() { var o = ""; for i in 0..len(text) { push_byte(mut o, text[len(text) - 1 - i]) }; o[7] as i64 + len(o) })
+    measure("format structs", fn() { var o = ""; for i in 0..3000 { let p = Person { name: "Ada", age: i, city: "London" }; push_str(mut o, "{p.name} ({p.age}) from {p.city}: {i * 7}\n") }; len(o) })
+    measure("sum of columns", fn() { var s = 0; for l in lines(table_of(nums)) { let p = split(l, ","); s += unwrap(parse_int(p[1])) + len(p[2]) }; s })
+
+    // ---- data ----
+    var graph: [[i64]] = []
+    for i in 0..5000 { var e: [i64] = []; for k in 0..5 { push(mut e, nums[i * 5 + k] % 5000) }; push(mut graph, e) }
+    measure("breadth first", fn() { bfs(graph, 0) })
+    measure("depth first", fn() { var seen = list(5000, false); var o: [i64] = []; dfs(graph, 0, mut seen, mut o); o[len(o) / 2] + len(o) })
+    measure("dijkstra", fn() { dijkstra(graph, 0) })
+    measure("lru cache", fn() { var c = Lru { at: new_map(), links: [], first: -1, last: -1, room: 500 }; var s = 0; for v in small[..50000] { if lru_get(mut c, v) is Some(k) { s += k } else { lru_put(mut c, v, v * 2) } }; s })
+    let code = [Push(0), Store(1), Load(2), Load(0), Less, Unless(15), Load(1), Load(2), Plus, Store(1), Load(2), Push(1), Plus, Store(2), Jump(2), Stop]
+    measure("stack machine", fn() { run_ops(code, 10000 + small[0] % 2) })
+    let byte_code: [u8] = [2, 1, 1, 2, 2, 3, 0, 2, 0, 5, 2, 1, 4, 2, 0, 6, 2, 0, 1, 0, 1, 3, 0, 2, 7, 2, 0]
+    measure("byte code machine", fn() { run_bytes(byte_code, 20000 + small[0] % 2) & 0xffff })
+    var people: [Person] = []
+    for i in 0..5000 { push(mut people, Person { name: "p{small[i]}", age: small[i + 9] % 90, city: "c{i % 7}" }) }
+    measure("sort by name", fn() { var o = copy(people); sort_by(mut o, fn(a, b) { a.name < b.name }); len(o[77].name) })
+    measure("sort by age", fn() { var o: [i64] = []; for i in 0..5000 { push(mut o, i) }; sort_by(mut o, fn(a, b) { people[a].age < people[b].age || people[a].age == people[b].age && a < b }); o[77] })
+    measure("group by city", fn() { var m: Map<str, [i64]> = new_map(); for p in people { let at = entry(mut m, copy(p.city), []); push(mut m.vals[at], p.age) }; var s = 0; for v in m.vals { s = s * 31 + sum(v) }; s })
+    measure("box tree", fn() { var t: Option<box Node> = None; for v in nums[..3000] { add_node(mut t, v) }; var s = depth_of(t); for v in nums[1500..4500] { if has_node(t, v) { s += 100 } }; s })
+    measure("move big structs", fn() { var b = Big { a: [1; 32], n: 0 }; for v in small[..20000] { b = change(b, v) }; b.a[3] + b.n })
+    measure("copy big structs", fn() { var o: [Big] = []; for v in small[..2000] { push(mut o, Big { a: [v; 32], n: v }) }; var s = 0; for i in 0..2000 { let c = o[small[i]]; s += c.a[small[i] & 31] + c.n }; s })
+    var pairs: [(Most, Sum)] = []
+    for v in small { push(mut pairs, (Most { v: v }, Sum { v: v })) }
+    measure("generic fold", fn() { let r = fold_all(pairs); r.0.v + r.1.v })
+    measure("filter and map", fn() { let o = map_all(filter(small, fn(v) { v % 3 == 0 }), fn(v) { v * 2 }); sum(o) })
+    let plus = small[1]
+    let steps: [fn(i64) -> i64] = [fn(v) { v + plus }, fn(v) { v * 3 }, fn(v) { v ^ 5 }, fn(v) { v - 1 }]
+    measure("list of functions", fn() { var v = 1; for i in 0..100000 { v = steps[i & 3](v) }; v })
+    measure("option chain", fn() { var s = 0; for v in small { s += unwrap_or(eighth(v), 1) }; s })
+    measure("result chain", fn() { var s = 0; for v in small { match three(v) { Ok(k) => s += k, Err(e) => s += len(e) } }; s })
+    measure("slices recursive", fn() { sum_halves(small) })
+    measure("merge sort", fn() { var o = copy(nums[..hundred * 200]); var room = list(20000, 0); merge_sort(mut o, mut room, 0, 20000); o[77] & 0xffff })
+    measure("quick sort", fn() { var o = copy(nums[..hundred * 200]); quick(mut o, 0, 19999); o[77] & 0xffff })
+    measure("insertion sort", fn() { var o = copy(nums[..hundred * 10]); insertion(mut o); o[77] & 0xffff })
+    measure("first match", fn() { var s = 0; for k in 0..500 { for i, v in small[k..] { if v == k { s += i; break } } }; s })
+    measure("two sum map", fn() { var m: Map<i64, i64> = new_map(); var s = 0; for i, v in small[..20000] { if get(m, 1000 - v) is Some(k) { s += i - k }; set(mut m, v, i) }; s })
+    measure("union find", fn() { var p: [i64] = []; for i in 0..20000 { push(mut p, i) }; var c = 20000; for i in 0..20000 { let a = root(mut p, nums[i] % 20000); let b = root(mut p, nums[i + 20000] % 20000); if a != b { p[a] = b; c -= 1 } }; c })
+    measure("trie", fn() { var t = [Trie { kids: [0; 26], end: false }]; for i in 0..3000 { var at = 0; for c in letters[i * 5..i * 5 + 5] { let k = (c - 'a') as i64; if t[at].kids[k] == 0 { t[at].kids[k] = len(t) as i32; push(mut t, Trie { kids: [0; 26], end: false }) }; at = t[at].kids[k] as i64 }; t[at].end = true }; len(t) })
+    measure("change through interface", fn() { var s = 0; var b: [any Beast] = []; for v in small[..1000] { if v % 2 == 0 { push(mut b, Fast { at: v }) } else { push(mut b, Slow { at: v, tired: 0 }) } }; for k in 0..20 { for mut a in b { s += step(mut a, k) } }; s })
+    measure("points in a map", fn() { var m: Map<(i64, i64), i64> = new_map(); for i in 0..20000 { let at = entry(mut m, (small[i] % 100, small[i + 1] % 100), 0); m.vals[at] += 1 }; var s = 0; for p in [(1, 1), (2, 5), (99, 98)] { s = s * 100 + get_or(m, p, 7) }; s })
+    measure("transpose", fn() { var o = list(65536, 0.0 as f32); for r in 0..256 { for c in 0..256 { o[c * 256 + r] = mf[r * 256 + c] } }; o[257] as i64 })
+    measure("blur bytes", fn() { var o = copy(bytes); for i in 1..len(bytes) - 1 { o[i] = ((bytes[i - 1] as i32 + bytes[i] as i32 * 2 + bytes[i + 1] as i32) / 4) as u8 }; o[77] as i64 })
+    measure("grey picture", fn() { var o: [u8] = list(len(bytes) / 4, 0); for i in 0..len(o) { o[i] = ((bytes[i * 4] as u32 * 77 + bytes[i * 4 + 1] as u32 * 150 + bytes[i * 4 + 2] as u32 * 29) >> 8) as u8 }; o[77] as i64 })
+
+    // ---- output, files and threads ----
+    measure("many small prints", fn() { for i in 0..20000 { print(small[i]) }; flush(); 0 })
+    measure("many formatted prints", fn() { for i in 0..10000 { print("line {i}: {small[i]} of {nums[i]}") }; flush(); 0 })
+    let path = "programs.tmp"
+    _ = write_file(path, text)
+    measure("numbers from lines", fn() { var f = unwrap(open_file(path)); var n = 0; while unwrap(next_line(mut f)) is Some(l) { for w in words(l) { n += len(w) } }; n })
+    measure("many small messages", fn() { let c: Channel<str> = channel(); let d = copy(c); let t = spawn(fn() { for i in 0..20000 { _ = send(d, "m{i}") }; close(d) }); var n = 0; while receive(c) is Some(v) { n += len(v) }; wait(t); n })
+    measure("ask and answer", fn() { let q: Channel<i64> = channel(); let a: Channel<i64> = channel(); let (q2, a2) = (copy(q), copy(a)); let t = spawn(fn() { while receive(q2) is Some(v) { _ = send(a2, v + 1) } }); var n = 0; for i in 0..2000 { _ = send(q, i); n += unwrap(receive(a)) }; close(q); wait(t); n })
+}
+fn hanoi(n: i64, a: i64, b: i64, c: i64) -> i64 { if n == 0 { 0 } else { hanoi(n - 1, a, c, b) + (a * 3 + b) + hanoi(n - 1, c, b, a) } }
+fn ack(m: i64, n: i64) -> i64 { if m == 0 { n + 1 } else if n == 0 { ack(m - 1, 1) } else { ack(m - 1, ack(m, n - 1)) } }
+fn table_of(nums: [i64]) -> str { var o = ""; for i in 0..3000 { push_str(mut o, "{i},{nums[i] % 100000},abc\n") }; o }

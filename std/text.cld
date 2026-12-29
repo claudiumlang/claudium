@@ -1,0 +1,490 @@
+// Working with strings. A string is a run of bytes, usually UTF-8; positions
+// and lengths count bytes.
+
+fn starts_with(s: str, prefix: str) -> bool {
+    len(s) >= len(prefix) && __same(__ptr(s), __ptr(prefix), len(prefix))
+}
+fn ends_with(s: str, suffix: str) -> bool {
+    len(s) >= len(suffix) && __same(__ptr(s) + len(s) - len(suffix), __ptr(suffix), len(suffix))
+}
+/// Position of the first `part` in `s`.
+fn find(s: str, part: str) -> Option<i64> {
+    find_from(s, part, 0)
+}
+fn find_from(s: str, part: str, start: i64) -> Option<i64> {
+    var i = max(start, 0)
+    let n = len(part)
+    if n == 0 { return if i <= len(s) { Some(i) } else { None } }
+    // Also keeps the sums below from getting too large.
+    if i > len(s) - n { return None }
+    let (p, q) = (__ptr(s), __ptr(part))
+    if n == 1 {
+        i += __seek_byte(p + i, len(s) - i, part[0])
+        return if i < len(s) { Some(i) } else { None }
+    }
+    // Looks at 32 places at once: only where both the first and the last byte are right
+    // is the rest compared.
+    // All letters of a script begin with the same few bytes, so their second one says more.
+    let lead = (n > 2 && part[0] >= 0x80) as i64
+    let (first, last) = (u8x32(part[lead]), u8x32(part[n - 1]))
+    // Text made to have many such places would take very long. Every comparison has to be
+    // paid with places that were passed.
+    var credit = 4096
+    // Up to here in small steps.
+    var again = 0
+    let (a, b, from) = (p + lead, p + n - 1, i)
+    while true {
+        // Four times as many while there is nothing. After a hit, those are looked at again.
+        if i >= again && i + n + 127 <= len(s) {
+            let one = (__load::<u8x32>(a + i) == first) & (__load::<u8x32>(b + i) == last)
+            let two = (__load::<u8x32>(a + i + 32) == first) & (__load::<u8x32>(b + i + 32) == last)
+            let three = (__load::<u8x32>(a + i + 64) == first) & (__load::<u8x32>(b + i + 64) == last)
+            let four = (__load::<u8x32>(a + i + 96) == first) & (__load::<u8x32>(b + i + 96) == last)
+            if !any_lane(one | two | three | four) {
+                i += 128
+                credit += 128
+                continue
+            }
+            again = i + 128
+        }
+        while i + n + 31 <= len(s) && (i < again || i + n + 127 > len(s)) {
+            let both = (__load::<u8x32>(a + i) == first) & (__load::<u8x32>(b + i) == last)
+            if any_lane(both) {
+                let mask = both
+                for w in 0..4 {
+                    // Each byte is 0 or 255.
+                    var m = __load::<u64>(__addr(mask) + w * 8)
+                    while m != 0 {
+                        let k = __low_zeros(m) & 56
+                        if __same(p + i + w * 8 + k / 8, q, n) { return Some(i + w * 8 + k / 8) }
+                        m &= !((255 as u64) << k)
+                        credit -= 8 + n / 8
+                    }
+                }
+                if credit < 0 { return __find_steady(s, part, i + 32) }
+            }
+            i += 32
+            credit += 32
+        }
+        if i + n + 127 <= len(s) { continue }
+        // The rest together with some places that were looked at already.
+        if i + n > len(s) || len(s) - n - 31 < from { break }
+        i = len(s) - n - 31
+    }
+    let first = part[0]
+    while i + n <= len(s) {
+        if __at(s, i) == first && __same(p + i, q, n) { return Some(i) }
+        i += 1
+    }
+    None
+}
+/// Never looks at a byte of `s` again (Knuth, Morris and Pratt).
+fn __find_steady(s: str, part: str, start: i64) -> Option<i64> {
+    let n = len(part)
+    // For each length that matches: how much still does when the next byte does not.
+    var back = list(n + 1, 0)
+    back[0] = -1
+    var k = -1
+    for i in 0..n {
+        while k >= 0 && part[i] != part[k] { k = back[k] }
+        k += 1
+        back[i + 1] = k
+    }
+    k = 0
+    for i in start..len(s) {
+        while k >= 0 && s[i] != part[k] { k = back[k] }
+        k += 1
+        if k == n { return Some(i + 1 - n) }
+    }
+    None
+}
+fn has(s: str, part: str) -> bool {
+    is_some(find(s, part))
+}
+fn split(s: str, by: str) -> [str] {
+    var out: [str] = []
+    var at = 0
+    while true {
+        let (from, to, next) = __part_at(s, at, by)
+        if from < 0 { return out }
+        push(mut out, copy(s[from..to]))
+        at = next
+    }
+    out
+}
+/// Pieces between any run of spaces, tabs and line breaks.
+fn words(s: str) -> [str] {
+    var out: [str] = []
+    var at = 0
+    while true {
+        let (from, to, next) = __word_at(s, at)
+        if from < 0 { return out }
+        push(mut out, copy(s[from..to]))
+        at = next
+    }
+    out
+}
+/// Lines without their line breaks. A final line break adds no empty line.
+fn lines(s: str) -> [str] {
+    var out: [str] = []
+    var at = 0
+    while true {
+        let (from, to, next) = __line_at(s, at)
+        if from < 0 { return out }
+        push(mut out, copy(s[from..to]))
+        at = next
+    }
+    out
+}
+// Where the next piece begins and ends, and where to look for the one after it. It begins
+// at -1 if there is none. In release builds, loops over the three functions above call these
+// themselves and make no list, see `src/lower/chars.rs`.
+
+fn __part_at(s: str, at: i64, by: str) -> (i64, i64, i64) {
+    if len(by) == 0 { panic("split needs a separator") }
+    if at > len(s) { return (-1, 0, 0) }
+    match find_from(s, by, at) {
+        Some(i) => (at, i, i + len(by)),
+        None => (at, len(s), len(s) + 1),
+    }
+}
+fn __word_at(s: str, at: i64) -> (i64, i64, i64) {
+    var from = at
+    while from < len(s) && __space(s[from]) { from += 1 }
+    if from >= len(s) { return (-1, 0, 0) }
+    var to = from + 1
+    while to < len(s) && !__space(s[to]) { to += 1 }
+    (from, to, to + 1)
+}
+fn __line_at(s: str, at: i64) -> (i64, i64, i64) {
+    if at >= len(s) { return (-1, 0, 0) }
+    let i = at + __seek_byte(__ptr(s) + at, len(s) - at, '\n')
+    let to = if i < len(s) && i > at && s[i - 1] == '\r' { i - 1 } else { i }
+    (at, to, i + 1)
+}
+fn join(parts: [str], between: str) -> str {
+    var out = ""
+    var n = len(between) * max(len(parts) - 1, 0)
+    for p in parts { n += len(p) }
+    if n == 0 { return out }
+    __grow_str(mut out, n)
+    var to = __ptr(out)
+    for i, p in parts {
+        if i > 0 { to = __put(to, __ptr(between), len(between)) }
+        to = __put(to, __ptr(p), len(p))
+    }
+    __set_len(out, n)
+    out
+}
+/// Copies n bytes and gives where they end. Short ones without a call, as two pieces that
+/// may overlap.
+fn __put(to: i64, p: i64, n: i64) -> i64 {
+    if n > 32 || n < 2 {
+        if n == 1 { __store(to, __load::<u8>(p)) } else { __memcpy(to, p, n) }
+    } else if n >= 16 {
+        __memcpy(to, p, 16)
+        __memcpy(to + n - 16, p + n - 16, 16)
+    } else if n >= 8 {
+        let (a, b) = (__load::<u64>(p), __load::<u64>(p + n - 8))
+        __store(to, a)
+        __store(to + n - 8, b)
+    } else if n >= 4 {
+        let (a, b) = (__load::<u32>(p), __load::<u32>(p + n - 4))
+        __store(to, a)
+        __store(to + n - 4, b)
+    } else {
+        let (a, b) = (__load::<u16>(p), __load::<u8>(p + n - 1))
+        __store(to, a)
+        __store(to + n - 1, b)
+    }
+    to + n
+}
+fn __space(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+fn trim(s: str) -> str {
+    var a = 0
+    var b = len(s)
+    while a < b && __space(s[a]) { a += 1 }
+    while b > a && __space(s[b - 1]) { b -= 1 }
+    copy(s[a..b])
+}
+/// ASCII letters only.
+fn upper(s: str) -> str {
+    __recased(s, 'a')
+}
+fn lower(s: str) -> str {
+    __recased(s, 'A')
+}
+/// Flips the bit that tells small letters from capitals in the 26 letters from `first` on.
+fn __recased(s: str, first: u8) -> str {
+    var out = ""
+    let n = len(s)
+    if n == 0 { return out }
+    __grow_str(mut out, n)
+    let (p, q) = (__ptr(s), __ptr(out))
+    for i in 0..n {
+        let c = __load::<u8>(p, i)
+        __store(q, c ^ (c - first < 26) as u8 * 32, i)
+    }
+    __set_len(out, n)
+    out
+}
+fn repeat(s: str, times: i64) -> str {
+    var out = ""
+    let n = len(s) * times
+    if len(s) == 0 || times <= 0 { return out }
+    if n / len(s) != times { panic("repeat gives more than fits into memory") }
+    // What is there already is copied to behind itself, so each step does twice as much.
+    __grow_str(mut out, n)
+    push_str(mut out, s)
+    while len(out) < n { __push_raw(mut out, __ptr(out), min(len(out), n - len(out))) }
+    out
+}
+fn replace_all(s: str, old: str, new: str) -> str {
+    if len(old) == 0 { panic("replace_all needs something to look for") }
+    var out = ""
+    var from = 0
+    while true {
+        match find_from(s, old, from) {
+            Some(i) => {
+                push_str(mut out, s[from..i])
+                push_str(mut out, new)
+                from = i + len(old)
+            }
+            None => break
+        }
+    }
+    push_str(mut out, s[from..])
+    out
+}
+fn char(c: u8) -> str {
+    var out = ""
+    push_byte(mut out, c)
+    out
+}
+/// The whole text as a number, or None.
+fn parse_int(s: str) -> Option<i64> {
+    // Most are short. This part is small enough to be copied into loops, `__parse_int` is not.
+    let (p, n) = (__ptr(s), len(s))
+    if n > 0 && n < 8 {
+        var (v, i) = (0, 0)
+        while i < n {
+            let d = __load::<u8>(p + i) as i64 - 48
+            if d as u64 > 9 { break }
+            v = v * 10 + d
+            i += 1
+        }
+        if i == n { return Some(v) }
+    }
+    __parse_int(p, n)
+}
+fn __parse_int(p: i64, n: i64) -> Option<i64> {
+    if n == 0 { return None }
+    let first = __load::<u8>(p)
+    let negative = first == '-'
+    var i = (negative || first == '+') as i64
+    if i == n { return None }
+    var v = 0
+    if n - i < 8 {
+        while i < n {
+            let d = __load::<u8>(p + i) as i64 - 48
+            if d as u64 > 9 { return None }
+            v = v * 10 + d
+            i += 1
+        }
+        return Some(if negative { 0 - v } else { v })
+    }
+    // 18 digits always fit.
+    let safe = min(n, i + 18)
+    while i + 8 <= safe {
+        let eight = __eight_digits(__load::<u64>(p + i))
+        if eight < 0 { return None }
+        v = v * 100000000 + eight
+        i += 8
+    }
+    while i < safe {
+        let d = __load::<u8>(p + i) as i64 - 48
+        if d as u64 > 9 { return None }
+        v = v * 10 + d
+        i += 1
+    }
+    if i == n { return Some(if negative { 0 - v } else { v }) }
+    // Goes on below zero, which has room for the smallest number.
+    v = 0 - v
+    while i < n {
+        let d = __load::<u8>(p + i) as i64 - 48
+        if d < 0 || d > 9 { return None }
+        if v <= -922337203685477580 && (v < -922337203685477580 || d > 8) { return None }
+        v = v * 10 - d
+        i += 1
+    }
+    if negative { return Some(v) }
+    if v == -9223372036854775808 { return None }
+    Some(0 - v)
+}
+/// The number that eight digits make, the first one in the lowest byte, or -1 if one of them
+/// is none.
+fn __eight_digits(x: u64) -> i64 {
+    let d = x ^ 0x3030303030303030
+    // More than 9 reaches the highest bit.
+    if (d + 0x7676767676767676 | d) & 0x8080808080808080 != 0 { return -1 }
+    // Pairs, then all four of them with two multiplications.
+    let two = d * 10 + (d >> 8)
+    let odd = (two & 0x000000FF000000FF) * 0x000F424000000064
+    let even = (two >> 16 & 0x000000FF000000FF) * 0x0000271000000001
+    (odd + even >> 32) as i64
+}
+/// The whole text as a number, or None. Exact for up to 19 digits.
+fn parse_float(s: str) -> Option<f64> {
+    let (p, n) = (__ptr(s), len(s))
+    if n == 0 { return None }
+    let first = __load::<u8>(p)
+    let negative = first == '-'
+    let sign = if negative { -1.0 } else { 1.0 }
+    let from = (negative || first == '+') as i64
+    var i = from
+    var m: u64 = 0
+    var ten = 0
+    var point = false
+    // What nearly all have: up to 19 digits, which always fit, with a point between them.
+    let safe = min(n, i + 19)
+    while i < safe && __load::<u8>(p + i) - '0' < 10 {
+        m = m * 10 + (__load::<u8>(p + i) - '0') as u64
+        i += 1
+    }
+    if i < safe && __load::<u8>(p + i) == '.' {
+        point = true
+        i += 1
+        ten = i
+        while i < safe && __load::<u8>(p + i) - '0' < 10 {
+            m = m * 10 + (__load::<u8>(p + i) - '0') as u64
+            i += 1
+        }
+        ten -= i
+    }
+    var any = i - from > point as i64
+    if i == n && any { return Some(sign * __from_decimal(m, ten)) }
+    // Whether digits that matter did not fit into m.
+    var cut = false
+    while i < len(s) {
+        let c = s[i]
+        if c == '.' && !point {
+            point = true
+        } else if c >= '0' && c <= '9' {
+            any = true
+            if m < 1000000000000000000 {
+                m = m * 10 + (c - '0') as u64
+                if point { ten -= 1 }
+            } else {
+                if !point { ten += 1 }
+                if c != '0' { cut = true }
+            }
+        } else {
+            break
+        }
+        i += 1
+    }
+    if !any {
+        if s[from..] == "inf" { return Some(sign / 0.0) }
+        return if s[from..] == "nan" { Some(0.0 / 0.0) } else { None }
+    }
+    if i < len(s) {
+        if s[i] != 'e' && s[i] != 'E' { return None }
+        match parse_int(s[i + 1..]) {
+            Some(e) => ten += clamp(e, -100000, 100000)
+            None => return None
+        }
+    }
+    let x = __from_decimal(m, ten)
+    // What was cut off lies between m and m + 1. Mostly both give the same number.
+    if cut && __from_decimal(m + 1, ten) != x { return Some(sign * __bits(__bits(x) + __above_half(s, __bits(x)) as i64)) }
+    Some(sign * x)
+}
+const __EXACT_TENS: [f64; 23] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22]
+/// The float nearest to m * 10^ten (after Daniel Lemire).
+fn __from_decimal(m: u64, ten: i64) -> f64 {
+    if m == 0 || ten < -345 { return 0.0 }
+    if ten > 310 { return 1.0 / 0.0 }
+    if m < 9007199254740992 && abs(ten) <= 22 {
+        // Both are exact, so only the division or multiplication rounds.
+        let x = m as i64 as f64
+        return if ten < 0 { x / __EXACT_TENS[-ten] } else { x * __EXACT_TENS[ten] }
+    }
+    let zeros = __high_zeros(m)
+    let w = m << zeros
+    let (high, low) = __power_of_five(ten)
+    let part = __high(low, w)
+    var rest = high * w + part
+    var top = __high(high, w) + (rest < part) as u64
+    // The value is at least top + rest / 2^64, times a power of 2, and less than 4 more
+    // in the last place of `rest`.
+    var e = (ten * 152170 >> 16) + ten + 1024 + 63 - zeros
+    if top >> 63 == 0 {
+        top = top << 1 | rest >> 63
+        rest <<= 1
+        e -= 1
+    }
+    if e > 2046 { return 1.0 / 0.0 }
+    // How many bits do not fit. The smallest floats have less than 53.
+    let cut = if e > 0 { 11 } else { 12 - e }
+    if cut > 64 { return 0.0 }
+    let half = 1 as u64 << (cut - 1)
+    let over = top & (half * 2 - 1)
+    var bits = if cut == 64 { 0 } else { (top >> cut) as i64 }
+    if e > 0 { bits += (e - 1) << 52 }
+    if over == half && rest == 0 || over == half - 1 && rest >= 0xFFFFFFFFFFFFFFFC {
+        // Too close to the middle between two floats.
+        if __above_half("{m}e{ten}", bits) { bits += 1 }
+    } else if over >= half {
+        bits += 1
+    }
+    __bits(min(bits, 0x7FF0000000000000))
+}
+// Whole numbers of up to 4096 bits, 32 bits per item, lowest first.
+fn __big_mul(mut a: [u64; 128], by: u64, add: u64) {
+    var carry = add
+    for i in 0..128 {
+        let t = a[i] * by + carry
+        a[i] = t & 0xFFFFFFFF
+        carry = t >> 32
+    }
+}
+/// Whether the number written in `s` rounds up from the float with these bits: exact, slow.
+fn __above_half(s: str, bits: i64) -> bool {
+    var a = [0 as u64; 128]
+    var ten = 0
+    var count = 0
+    var point = false
+    var i = 0
+    while i < len(s) && s[i] != 'e' && s[i] != 'E' {
+        let c = s[i]
+        if c == '.' {
+            point = true
+        } else if c >= '0' && c <= '9' {
+            // No middle between two floats has more than 768 digits. So for the rest it
+            // only matters whether there is anything.
+            if count < 780 {
+                __big_mul(mut a, 10, (c - '0') as u64)
+                if count > 0 || c != '0' { count += 1 }
+                if point { ten -= 1 }
+            } else {
+                if !point { ten += 1 }
+                if c != '0' { a[0] |= 1 }
+            }
+        }
+        i += 1
+    }
+    if i < len(s) { ten += clamp(unwrap_or(parse_int(s[i + 1..]), 0), -100000, 100000) }
+    // Compares a * 10^ten with (2 * m + 1) * 2^(e - 1).
+    let e = max(bits >> 52, 1) - 1076
+    let m = (bits & 0xFFFFFFFFFFFFF | if bits >> 52 == 0 { 0 } else { 0x10000000000000 }) * 2 + 1
+    var b = [0 as u64; 128]
+    b[0] = m as u64 & 0xFFFFFFFF
+    b[1] = m as u64 >> 32
+    for _ in 0..abs(ten) { if ten > 0 { __big_mul(mut a, 10, 0) } else { __big_mul(mut b, 10, 0) } }
+    for _ in 0..abs(e) { if e > 0 { __big_mul(mut b, 2, 0) } else { __big_mul(mut a, 2, 0) } }
+    var k = 127
+    while k > 0 && a[k] == b[k] { k -= 1 }
+    a[k] > b[k] || a[k] == b[k] && bits & 1 == 1
+}

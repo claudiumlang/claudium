@@ -1,0 +1,76 @@
+//error 1:19 `peek` only works inside `unsafe { }`
+fn main() { print(peek::<i64>(null)) }
+//error 1:30 owns memory, so its bytes alone are not a value
+fn main() { unsafe { let s = peek::<str>(null) } }
+//error 1:28 `peek` needs to know the type
+fn main() { unsafe { print(peek(null)) } }
+//error 1:27 expected ptr, found i64
+fn main() { unsafe { poke(5, 1) } }
+//error 1:13 assembly code only works inside `unsafe { }`
+fn main() { asm("nop") }
+//error 1:22 `rsp` is not a register that can be set
+fn main() { unsafe { asm("nop", rsp = 1) } }
+//error 2:40 only `unsafe { }` can use the fields of the union U
+union U { a: i32, b: f32 }
+fn main() { let u = U { a: 1 }; print(u.b) }
+//error 2:21 U is a union: set exactly one of a, b
+union U { a: i32, b: f32 }
+fn main() { let u = U { a: 1, b: 2.0 } }
+//error 1:22 a union cannot hold str
+union U { a: i32, b: str }
+fn main() {}
+//error 2:13 the union U cannot be printed
+union U { a: i32, b: f32 }
+fn main() { print(U { a: 1 }) }
+//error 1:1 a union needs fields
+union U {}
+fn main() {}
+//error 1:50 `peek` only works inside
+fn main() { unsafe { let f = fn(p: ptr) -> i64 { peek::<i64>(p) } } }
+//error 1:28 addresses move by a number of bytes
+fn main() { let p = null + 1.5 }
+//error 1:30 `/` does not work on i32x4
+fn main() { let v = i32x4(4) / i32x4(2) }
+//error 1:43 expected f32x4, or f32 for every lane, found f64
+fn main() { let k = 2.0; print(f32x4(1.0) * k) }
+//error 1:28 expected 4 items, found 3
+fn main() { let v: f32x4 = [1.0, 2.0, 3.0] }
+//error 1:20 unknown type `f32x5`
+fn main() { let v: f32x5 = [1.0] }
+//error 1:20 unknown type `f32x04`
+fn main() { let v: f32x04 = [1.0] }
+//error 1:32 cannot convert f32x4 to i32x8, they have 4 and 8 lanes
+fn main() { let v = f32x4(1.0) as i32x8 }
+//error 1:27 expected bool, found i32x4
+fn main() { if f32x4(1.0) < 2.0 { print(1) } }
+//error 1:28 expected the result of a comparison
+fn main() { print(any_lane(f32x4(1.0))) }
+//error 1:18 slice 3..7 is out of range, the length is 5
+const V: i64x4 = i64x4([1, 2, 3, 4, 5], 3)
+fn main() {}
+//error 1:36 `store` changes this argument
+fn main() { var xs = [1, 2]; store(xs, 0, i64x2(1)) }
+//error 1:36 needs a type that has Ordered, and f32x4 does not
+fn main() { var xs = [f32x4(1.0)]; sort(mut xs) }
+//error 1:4 only C functions can take `...`
+fn f(a: i64, ...) {}
+fn main() {}
+//error 2:13 `f` takes 2 arguments, found 1
+extern "c" { fn f(a: i32, b: i32, ...) }
+fn main() { f(1) }
+//error 2:28 [i64] cannot be one of the arguments for `...`
+extern "c" { fn printf(f: str, ...) -> i32 }
+fn main() { _ = printf("", [1]) }
+//error 1:27 S cannot be passed to C by value
+extern "c" { fn f(move s: S) }
+struct S { s: str }
+fn main() { f(S { s: "" }) }
+//error 1:11 an exported function cannot have type parameters
+export fn f<T>(x: T) {}
+fn main() {}
+//error 1:17 C cannot pass a `mut` [i64]
+export fn f(mut xs: [i64]) {}
+fn main() {}
+//error 1:18 C cannot receive [i64]
+export fn f() -> [i64] { [1] }
+fn main() {}

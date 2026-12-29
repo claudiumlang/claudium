@@ -1,0 +1,148 @@
+//skip wasm
+import "std/tasks"
+import "std/net"
+import "std/io"
+import "std/time"
+import "std/thread"
+
+fn serve(mut c: Stream) {
+    while next_line(mut c) is Ok(Some(line)) { _ = write_text(mut c, "<{line}>\n") }
+}
+fn deep(n: i64) -> i64 { if n == 0 { 0 } else { 1 + deep(n - 1) } }
+fn main() {
+    // Taking turns, and time.
+    run_tasks(fn() {
+        for each in ["a", "b", "c"] {
+            let name = copy(each)
+            start(fn() {
+                for i in 0..3 {
+                    write("{name}{i} ")
+                    pause()
+                }
+            })
+        }
+    })
+    print("|")
+    //> a0 b0 c0 a1 b1 c1 a2 b2 c2 |
+    let t = now()
+    run_tasks(fn() {
+        for i in 0..500 {
+            start(fn() {
+                // All from the same moment, and those that write 50 ms apart: on a busy
+                // computer a task may stand still between `now` and `sleep`.
+                sleep(t + 1.0 + ((i * 7) % 500) as f64 / 2000.0 - now())
+                if i % 100 == 0 { write("{(i * 7) % 500} ") }
+                assert(deep(500) == 500)
+            })
+        }
+    })
+    print("| {now() - t < 5.0}")
+    //> 0 100 200 300 400 | true
+
+    // Many connections at once, some of them slow.
+    let total = share(0)
+    run_tasks(fn() {
+        let l = unwrap(listen("127.0.0.1", 0))
+        let port = port_of(l)
+        start(fn() { for _ in 0..200 {
+            let (c, _) = unwrap(accept(l))
+            start_with(c, fn(mut c) { serve(mut c) })
+        } })
+        for i in 0..200 {
+            let total = copy(total)
+            start(fn() {
+                var c = unwrap(connect("127.0.0.1", port, 60.0))
+                for k in 0..5 {
+                    _ = unwrap(write_text(mut c, "hello {i} "))
+                    if i % 50 == 0 { sleep(0.005) }
+                    _ = unwrap(write_text(mut c, "{k}\n"))
+                    assert(unwrap(next_line(mut c)) == Some("<hello {i} {k}>"))
+                    with(total, fn(mut n) { n += 1 })
+                }
+            })
+        }
+    })
+    print(value_of(total))
+    //> 1000
+
+    run_tasks(fn() {
+        // More than the system keeps for a connection, so that writing has to wait.
+        let l = unwrap(listen("127.0.0.1", 0))
+        let port = port_of(l)
+        start(fn() {
+            var (c, _) = unwrap(accept(l))
+            sleep(0.02)
+            print(len(unwrap(read_rest(mut c))))
+        })
+        start(fn() {
+            var c = unwrap(connect("127.0.0.1", port, 60.0))
+            var big = ""
+            for i in 0..1000000 { push_str(mut big, "0123456789") }
+            print("wrote {write_text(mut c, big)}")
+        })
+    })
+    //> wrote Ok(10000000)
+    //> 10000000
+
+    // Limits, and nobody there.
+    run_tasks(fn() {
+        let l = unwrap(listen("127.0.0.1", 0))
+        let port = port_of(l)
+        var c = unwrap(connect("localhost", port, 5.0))
+        wait_at_most(mut c, 0.03)
+        let t = now()
+        print("{read_some(mut c, 10)} {now() - t >= 0.03}")
+        drop(l)
+        print(connect("127.0.0.1", port, 1.0) is Err(_))
+        let u = unwrap(open_udp("127.0.0.1", 0))
+        print("{receive_from(u, 0.01) is Err(_)} {send_to(u, "x", "127.0.0.1", udp_port(u))} {unwrap(receive_from(u, 1.0)).0}")
+    })
+    //> Err("it took too long") true
+    //> true
+    //> true Ok(1) x
+
+    // With other tasks and other threads.
+    let line: Channel<i64> = channel()
+    let state = share([0])
+    let far = copy(line)
+    let helper = spawn(fn() {
+        sleep(0.02)
+        for i in 0..100 { _ = send(far, i) }
+        0
+    })
+    run_tasks(fn() {
+        let (one, two) = (copy(line), copy(line))
+        start(fn() {
+            var n = 0
+            for _ in 0..200 { n += unwrap(receive(one)) }
+            print("received {n}")
+        })
+        start(fn() { for i in 0..100 { _ = send(two, i); pause() } })
+        for i in 0..4 {
+            let state = copy(state)
+            start(fn() {
+                with(state, fn(mut xs) {
+                    let old = xs[0]
+                    sleep(0.002)
+                    xs[0] = old + 1
+                })
+            })
+        }
+    })
+    _ = wait(helper)
+    print(value_of(state))
+    //> received 9900
+    //> [4]
+    // Many new connections at once must not stop those that are there.
+    run_tasks(fn() {
+        let l = unwrap(listen("127.0.0.1", 0))
+        var waiting: [Stream] = []
+        for _ in 0..50 { push(mut waiting, unwrap(connect("127.0.0.1", port_of(l), 5.0))) }
+        let turns = share(0)
+        let mine = copy(turns)
+        start(fn() { for _ in 0..20 { with(mine, fn(mut n) { n += 1 }); pause() } })
+        for _ in 0..50 { drop(unwrap(accept(l))) }
+        print("{value_of(turns)} {len(waiting)}")
+    })
+    //> 20 50
+}

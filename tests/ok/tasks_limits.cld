@@ -1,0 +1,47 @@
+//skip wasm
+// Limits about as long as the answers take, so that both often happen at once.
+import "std/tasks"
+import "std/net"
+import "std/io"
+import "std/time"
+import "std/thread"
+
+fn deep(n: i64) -> i64 {
+    var a: [i64; 2000] = [n; 2000]
+    if n > 8 { a[n] } else { deep(n + 1) + a[n] }
+}
+fn answer(mut c: Stream) {
+    while read_some(mut c, 100) is Ok(s) {
+        if len(s) == 0 { break }
+        sleep(0.01)
+        if write_text(mut c, s) is Err(_) { break }
+    }
+}
+fn main() {
+    let count = share(0)
+    run_tasks(fn() {
+        let l = unwrap(listen("127.0.0.1", 0))
+        let port = port_of(l)
+        start(fn() {
+            for _ in 0..100 {
+                let (c, _) = unwrap(accept(l))
+                start_with(c, fn(mut c) { answer(mut c) })
+            }
+        })
+        for i in 0..100 {
+            let count = copy(count)
+            start(fn() {
+                var c = unwrap(connect("127.0.0.1", port, 20.0))
+                assert(deep(0) == 45)
+                for k in 0..10 {
+                    wait_at_most(mut c, 0.004 + ((i + k) % 20) as f64 / 1000.0)
+                    if write_text(mut c, "x") is Err(_) { break }
+                    _ = read_some(mut c, 100)
+                    with(count, fn(mut n) { n += 1 })
+                }
+            })
+        }
+    })
+    print(value_of(count))
+    //> 1000
+}

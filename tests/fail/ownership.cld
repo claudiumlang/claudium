@@ -1,0 +1,199 @@
+//error 4:29 cannot change while something is still reading it
+fn grow(mut xs: [str]) -> str { push(mut xs, "b"); "c" }
+fn main() {
+    var xs = ["a"]
+    print(xs[0] == grow(mut xs))
+}
+//error 4:28 cannot change while something is still reading it
+fn grow(mut xs: [str]) -> str { push(mut xs, "b"); "c" }
+fn main() {
+    var xs = ["a"]
+    print(xs[0] + grow(mut xs))
+}
+//error 4:31 cannot change while something is still reading it
+fn main() {
+    var xs = [Some("a"), None]
+    match xs[0] {
+        Some(s) => { push(mut xs, None); print(s) }
+        None => {}
+    }
+}
+//error 3:38 cannot change while something is still reading it
+fn main() {
+    var xs = [["a"], ["b"]]
+    for x in xs[0][0..1] { clear(mut xs); print(x) }
+}
+//error 4:22 in use as `mut` here
+fn main() {
+    var o = Some("a")
+    match mut o {
+        Some(s) => { o = None; s = "b" }
+        None => {}
+    }
+}
+//error 5:23 cannot change while something is still reading it
+struct P { name: str, n: i64 }
+fn main() {
+    var p = P { name: "a", n: 1 }
+    match p.name { "a" => p = P { name: "b", n: 2 }, _ => {} }
+    for c in p.name { p = P { name: "b", n: 2 } }
+}
+//error 4:17 is in use as `mut` here
+fn two(mut a: [i64], b: [i64]) { push(mut a, 1) }
+fn main() {
+    var xs = [1]
+    two(mut xs, xs)
+}
+//error 4:24 is in use as `mut` here
+fn two(mut a: i64, mut b: i64) { a = b }
+fn main() {
+    var xs = [1, 2]
+    two(mut xs[0], mut xs[1])
+}
+//error 3:28 cannot change while something is still reading it
+fn main() {
+    var xs = [1, 2]
+    for x in xs { push(mut xs, x) }
+}
+//error 3:31 so nothing else may touch it
+fn main() {
+    var xs = [1, 2]
+    for mut x in xs { x = len(xs) }
+}
+//error 4:11 `s` was moved on line 3 and is empty now
+fn main() {
+    let s = "a"
+    let t = s
+    print(s)
+}
+//error 4:11 `s` was moved on line 3
+fn main() {
+    let s = "a"
+    if len(s) == 1 { let t = s }
+    print(s)
+}
+//error 4:25 is moved in a loop
+fn eat(move s: str) {}
+fn main() {
+    let s = "a"
+    for i in 0..3 { eat(s) }
+}
+//error 5:43 is moved in a loop
+fn eat(move s: str) {}
+fn main() {
+    let s = "a"
+    var i = 0
+    while i < 3 { i += 1; if i == 2 { eat(s); continue } }
+}
+//error 2:20 is only borrowed here
+fn eat(move s: str) {}
+fn f(s: str) { eat(s) }
+fn main() { f("a") }
+//error 1:23 is only borrowed here
+fn f(s: str) -> str { s }
+fn main() { print(f("a")) }
+//error 3:15 belongs to something else
+fn main() {
+    let xs = ["a"]
+    let s = xs[0]
+}
+//error 5:11 `p.a` was moved
+struct P { a: str, b: str }
+fn main() {
+    let p = P { a: "a", b: "b" }
+    let q = p.a
+    print(p)
+}
+//error 3:5 cannot be changed
+fn main() {
+    let x = 1
+    x = 2
+}
+//error 1:16 cannot be changed
+fn f(x: i64) { x += 1 }
+fn main() { f(1) }
+//error 3:10 write `mut` before it
+fn main() {
+    var xs = [1]
+    push(xs, 2)
+}
+//error 4:13 a slice cannot be changed
+fn f(mut xs: [i64]) { xs[0] = 1 }
+fn main() {
+    var xs = [1, 2]
+    f(mut xs[0..1])
+}
+//error 4:11 remove `mut`
+fn f(xs: [i64]) {}
+fn main() {
+    var xs = [1]
+    f(mut xs)
+}
+//error 4:22 cannot change while something is still reading it
+fn main() {
+    var o = Some("a")
+    match o {
+        Some(s) => { o = None; print(s) }
+        None => {}
+    }
+}
+//error 4:31 `g.xs` cannot change while something is still reading it
+struct G { xs: [i64], n: i64 }
+fn main() {
+    var g = G { xs: [1], n: 0 }
+    for x in g.xs { push(mut g.xs, x) }
+}
+//error 5:31 `g.xs` cannot change while something is still reading it
+struct G { xs: [i64], n: i64 }
+fn reset(mut g: G) { clear(mut g.xs) }
+fn main() {
+    var g = G { xs: [1], n: 0 }
+    for x in g.xs { reset(mut g) }
+}
+//error 5:26 is in use as `mut` here
+struct P { a: i64, b: i64 }
+fn two(mut a: i64, mut b: i64) {}
+fn main() {
+    var ps = [P { a: 1, b: 2 }]
+    two(mut ps[0].a, mut ps[0].a)
+}
+//error 4:39 cannot change while something is still reading it
+struct P { name: str, tags: [str] }
+fn main() {
+    var ps = [P { name: "a", tags: ["b"] }]
+    for t in ps[0].tags { _ = pop(mut ps) }
+}
+//error 4:11 `s` was moved on line 4 and is empty now
+fn eat(move s: [i64]) -> i64 { len(s) }
+fn main() {
+    let s = [0, 1]
+    print(s[eat(s)])
+}
+//error 1:50 cannot be moved out
+fn f(xs: [str]) -> Option<[str]> { return Some(xs[1..]) }
+fn main() { print(f(["a", "b"])) }
+//error 5:32 cannot be moved out
+fn main() {
+    var s: [str] = []
+    if true {
+        let xs = ["a", "b"]
+        s = if len(xs) > 1 { xs[0..1] } else { xs[1..2] }
+    }
+    print(s)
+}
+//error 4:14 cannot be moved out
+fn main() {
+    let s = {
+        let xs = ["a"]
+        xs[0][..]
+    }
+    print(s)
+}
+//error 4:30 is only borrowed here
+fn main() {
+    var o = Some("a")
+    match mut o {
+        Some(s) => { let t = s }
+        None => {}
+    }
+}

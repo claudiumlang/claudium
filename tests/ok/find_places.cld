@@ -1,0 +1,29 @@
+//> ok
+// Searching looks at 32 or 128 places at once, and at the last ones again. It must find the
+// same as looking at one place after the other, wherever the part is.
+import "std/random"
+import "std/text"
+fn slow(s: str, part: str, from: i64) -> i64 {
+    for i in from..len(s) - len(part) + 1 {
+        if s[i..i + len(part)] == part { return i }
+    }
+    -1
+}
+fn main() {
+    var dice = rng(5)
+    for size in 0..420 {
+        // Few letters give many places that are nearly right.
+        for part in ["ab", "aab", "abcab", "éa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbba"] {
+            let kinds = if size % 2 == 0 { "ab" } else { "abcdefghijklmnop" }
+            var s = ""
+            while len(s) < size { push_byte(mut s, kinds[below(mut dice, len(kinds))]) }
+            for from in [0, size / 3] { assert(unwrap_or(find_from(s, part, from), -1) == slow(s, part, from)) }
+            // Exactly one, anywhere.
+            let at = below(mut dice, size + 1)
+            let one = "{repeat("-", at)}{part}{repeat("-", size - at)}"
+            assert(unwrap(find(one, part)) == at)
+            assert(find_from(one, part, at + 1) is None)
+        }
+    }
+    print("ok")
+}

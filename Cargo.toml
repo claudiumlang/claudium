@@ -1,0 +1,24 @@
+[package]
+name = "claudium"
+version = "0.1.0"
+edition = "2021"
+description = "Compiler for the Claudium programming language"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/claudiumlang/claudium"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = true
+
+# Quick rebuilds while working on the compiler: cargo build --profile quick
+[profile.quick]
+inherits = "dev"
+opt-level = 1
+debug = 1
+incremental = true
+
+[[bench]]
+name = "compare"
+path = "bench/main.rs"
+harness = false

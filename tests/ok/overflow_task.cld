@@ -1,0 +1,10 @@
+// Running out of stack in a task is caught before other memory is touched.
+//exit 139
+//skip wasm windows
+import "std/tasks"
+fn big(n: i64) -> i64 {
+    var a: [i64; 100000] = [n; 100000]
+    if n > 50 { 0 } else { big(n + 1) + a[n] }
+}
+fn small(n: i64) -> i64 { if n == 0 { 0 } else { 1 + small(n - 1) * 3 } }
+fn main() { run_tasks(fn() { start(fn() { print(small(100000000) + big(1)) }) }) }

@@ -1,0 +1,169 @@
+//error 3:19 `total` needs a type that has Shape, and i64 does not
+interface Shape { fn area(self) -> f64 }
+fn total<T: Shape>(xs: [T]) -> f64 { 0.0 }
+fn main() { print(total([1, 2])) }
+//error 2:36 `sort` needs a type that has Ordered, and P does not
+struct P { x: i64 }
+fn main() { var ps = [P { x: 1 }]; sort(mut ps) }
+//error 2:19 declare `fn <(a: P, b: P) -> bool { ... }`
+struct P { x: i64 }
+fn main() { print(max(P { x: 1 }, P { x: 2 })) }
+//error 1:19 `sum` needs a type that has Number, and str does not
+fn main() { print(sum(["a"])) }
+//error 2:21 `new_map` needs a type that has Key, and f64 does not
+import "std/map"
+fn main() { let m = new_map::<f64, i64>() }
+//error 3:21 it holds f32, which cannot be part of a key
+import "std/set"
+struct P { x: f32 }
+fn main() { let s = set_of([P { x: 1.0 }]) }
+//error 3:29 `area` belongs to Shape, which P does not have
+interface Shape { fn area(self) -> f64 }
+struct P { x: i64 }
+fn main() { print(P { x: 1 }.area()) }
+//error 3:32 write `impl Shape for P { ... }`
+interface Shape { fn area(self) -> f64 }
+struct P { x: i64 }
+fn main() { let s: any Shape = P { x: 1 } }
+//error 4:38 expected any Shape, and P is not one
+interface Shape { fn area(self) -> f64 }
+struct P { x: i64 }
+fn show(s: any Shape) {}
+fn main() { let p = P { x: 1 }; show(p) }
+//error 3:6 this is missing: area
+interface Shape { fn area(self) -> f64 fn name(self) -> str { "" } }
+struct P { x: i64 }
+impl Shape for P { }
+fn main() {}
+//error 3:52 Shape has no function `size`
+interface Shape { fn area(self) -> f64 }
+struct P { x: i64 }
+impl Shape for P { fn area(self) -> f64 { 1.0 } fn size(self) -> f64 { 1.0 } }
+fn main() {}
+//error 3:23 the interface asks for `fn area(self, scale: f64) -> f64`
+interface Shape { fn area(self, scale: f64) -> f64 }
+struct P { x: i64 }
+impl Shape for P { fn area(self, scale: f32) -> f64 { 1.0 } }
+fn main() {}
+//error 3:23 the interface asks for `fn grow(mut self)`
+interface Shape { fn grow(mut self) }
+struct P { x: i64 }
+impl Shape for P { fn grow(self) { } }
+fn main() {}
+//error 4:6 P already has Shape, on line 3
+interface Shape { fn area(self) -> f64 }
+struct P { x: i64 }
+impl Shape for P { fn area(self) -> f64 { 1.0 } }
+impl Shape for P { fn area(self) -> f64 { 2.0 } }
+fn main() {}
+//error 2:6 unknown interface `Shape`
+struct P { x: i64 }
+impl Shape for P { }
+fn main() {}
+//error 2:9 `P` is not an interface
+struct P { x: i64 }
+fn f<T: P>(x: T) {}
+fn main() { f(1) }
+//error 2:9 `Shape` is an interface, not a type
+interface Shape { fn area(self) -> f64 }
+fn f(x: Shape) {}
+fn main() {}
+//error 2:9 `any Zero` is not possible: `zero` does not start with a `self` parameter
+interface Zero { fn zero() -> Self }
+fn f(x: any Zero) {}
+fn main() {}
+//error 2:9 `any Same` is not possible: `same` uses `Self` for more than its first parameter
+interface Same { fn same(self, other: Self) -> bool }
+fn f(x: any Same) {}
+fn main() {}
+//error 1:9 `any Ordered` is not possible: `<` is an operator
+fn f(x: any Ordered) {}
+fn main() {}
+//error 1:9 `any Key` could do nothing
+fn f(x: any Key) {}
+fn main() {}
+//error 3:21 cannot tell what type `Self` of `zero` is
+interface Zero { fn zero() -> Self }
+impl Zero for i64 { fn zero() -> i64 { 0 } }
+fn main() { let x = zero() }
+//error 3:31 `s` cannot be changed
+interface Shape { fn grow(mut self) }
+impl Shape for i64 { fn grow(mut self) { self += 1 } }
+fn f(s: any Shape) { grow(mut s) }
+fn main() {}
+//error 1:15 types do not ask for interfaces, functions do
+struct Box<T: Ordered> { x: T }
+fn main() {}
+//error 1:4 an operator needs a struct or an enum on at least one side
+fn +(a: i64, b: str) -> str { b }
+fn main() {}
+//error 2:4 `==` must return bool
+struct P { x: i64 }
+fn ==(a: P, b: P) -> i64 { 1 }
+fn main() {}
+//error 2:4 declare `==`, and `!=` works too
+struct P { x: i64 }
+fn !=(a: P, b: P) -> bool { true }
+fn main() {}
+//error 2:4 declare `<`, and the others work too
+struct P { x: i64 }
+fn >=(a: P, b: P) -> bool { true }
+fn main() {}
+//error 2:4 `*` takes two values
+struct P { x: i64 }
+fn *(a: P) -> P { P { x: 1 } }
+fn main() {}
+//error 2:11 operators only look at their values
+struct P { x: i64 }
+fn +(move a: P, b: P) -> P { a }
+fn main() {}
+//error 3:4 `+` for these types is already declared on line 2
+struct P { x: i64 }
+fn +(a: P, b: P) -> P { P { x: 1 } }
+fn +(a: P, b: P) -> P { P { x: 2 } }
+fn main() { let p = P { x: 1 } + P { x: 2 } }
+//error 2:32 `+` does not work on P
+struct P { x: i64 }
+fn main() { let p = P { x: 1 } + P { x: 2 } }
+//error 2:32 there is no `*` between P and f64
+struct P { x: i64 }
+fn main() { let p = P { x: 1 } * 2.5 }
+//error 3:33 expected P, found i64
+struct P { x: i64 }
+fn *(a: P, b: P) -> i64 { 1 }
+fn main() { var p = P { x: 1 }; p *= P { x: 2 } }
+//error 4:21 P has its own `==`, so it cannot be a key
+import "std/map"
+struct P { x: i64 }
+fn ==(a: P, b: P) -> bool { true }
+fn main() { let m = new_map::<P, i64>() }
+//error 1:1 `box Node`
+struct Node { next: Node }
+fn main() {}
+//error 5:12 `b` was moved on line 4
+struct Big { xs: [i64] }
+fn eat(move b: Big) {}
+fn main() {
+    let b: box Big = Big { xs: [] }; eat(move b)
+    print(b.xs)
+}
+//error 3:24 `b` is only borrowed here
+struct Big { xs: [i64] }
+fn eat(move b: Big) {}
+fn f(b: box Big) { eat(b) }
+fn main() {}
+//error 2:39 `b` cannot be changed
+struct Big { x: i64 }
+fn main() { let b = box Big { x: 1 }; b.x = 2 }
+//error 2:30 expected Big, found i64
+struct Big { x: i64 }
+fn main() { let b: box Big = 1 }
+//error 2:24 this match does not handle: Node(Node(_, _), _)
+enum Tree { Leaf, Node(box Tree, i64) }
+fn f(t: Tree) -> i64 { match t { Leaf => 0, Node(Leaf, n) => n } }
+fn main() {}
+//error 2:6 this is missing: stp, peek
+interface Step { fn stp(mut self) -> i64 fn peek(self) -> i64 }
+impl Step for i64 { }
+fn pick() -> any Step { 5 }
+fn main() {}

@@ -1,0 +1,6 @@
+//exit 101
+//stderr panic at panic_task.cld:5:32: position 1 is out of range, the length is 1
+//skip wasm
+import "std/tasks"
+fn worse(xs: [i64]) -> i64 { xs[len(xs)] }
+fn main() { run_tasks(fn() { start(fn() { pause(); print(worse([1])) }) }) }

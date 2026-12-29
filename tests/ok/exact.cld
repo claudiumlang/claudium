@@ -1,0 +1,85 @@
+//> ok
+// Numbers as text and back at the borders, and special cases of std/math.
+import "std/text"
+import "std/math"
+
+fn check(ok: bool, what: str) { if !ok { panic(what) } }
+fn near(a: f64, b: f64) -> bool { abs(a - b) <= abs(b) * 0.0000000000000005 }
+/// Off by one unit in the last place at most.
+fn close(a: f64, b: f64) -> bool { abs(a - b) <= abs(b) * 0.00000000000000023 }
+fn logs(x: f64, natural: f64, two: f64, ten: f64) {
+    check(close(ln(x), natural) && close(log2(x), two) && close(log10(x), ten), "logarithms of {x}")
+}
+fn angles(x: f64, s: f64, c: f64, t: f64) {
+    check(near(sin(x), s) && near(cos(x), c) && near(sin(-x), -s) && near(cos(-x), c), "angles of {x}")
+    check(abs(tan(x) - t) <= abs(t) * 0.000000000000001 && tan(-x) == -tan(x), "tangent of {x}")
+}
+fn minus(x: f64) -> bool { x == 0.0 && 1.0 / x < 0.0 }
+fn same(s: str, want: str) {
+    let v = unwrap(parse_float(s))
+    check("{v}" == "{unwrap(parse_float(want))}" && v == unwrap(parse_float(want)), s)
+}
+fn main() {
+    // One half between two numbers, and just above and below it, with many digits.
+    let half = "9007199254740993"
+    check(unwrap(parse_float(half)) == 9007199254740992.0, "to even")
+    check(unwrap(parse_float("{half}.0000000000000000000000000000000000000001")) == 9007199254740994.0, "above")
+    check(unwrap(parse_float("9007199254740992.99999999999999999999999999999999")) == 9007199254740992.0, "below")
+    check(unwrap(parse_float("{half}.{repeat("0", 900)}1")) == 9007199254740994.0, "far above")
+    same("0.{repeat("0", 400)}1", "0")
+    same("1{repeat("0", 400)}", "1{repeat("0", 330)}")
+    check(unwrap(parse_float("1{repeat("0", 400)}")) == 1.0 / 0.0, "too big")
+    check(unwrap(parse_float("0.{repeat("0", 323)}4")) == unwrap(parse_float("0.{repeat("0", 323)}5")) && unwrap(parse_float("0.{repeat("0", 323)}2")) == 0.0, "smaller than normal")
+    // Shortest text gives the same number again.
+    var x: u64 = 88172645463325252
+    for i in 0..20000 {
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        let v = (x >> 11) as f64 / 1048576.0 * (if x & 1 == 0 { 0.000000001 } else { 1.0 })
+        check(unwrap(parse_float("{v}")) == v, "back again")
+        let n = x as i64 >> (x & 63) as i64
+        check(unwrap(parse_int("{n}")) == n, "whole")
+    }
+    for k in 0..19 {
+        var p = 1
+        for _ in 0..k { p *= 10 }
+        check("{p}" == "1{repeat("0", k)}" && "{p - 1}" == (if k == 0 { "0" } else { repeat("9", k) }) && "{-p}" == "-1{repeat("0", k)}", "powers of ten")
+    }
+    check("{-9223372036854775807 - 1}" == "-9223372036854775808", "smallest")
+
+    let far = 1.0 / 0.0
+    let none = 0.0 / 0.0
+    check(pow(0.0, 0.0) == 1.0 && pow(none, 0.0) == 1.0 && pow(1.0, none) == 1.0 && pow(-1.0, far) == 1.0, "one")
+    check(pow(-2.0, 3.0) == -8.0 && pow(-2.0, 2.0) == 4.0 && pow(2.0, -1.0) == 0.5 && pow(-8.0, 0.5) != pow(-8.0, 0.5), "signs")
+    check(pow(0.0, -1.0) == far && pow(-0.0, -3.0) == -far && pow(-0.0, 3.0) == 0.0 && 1.0 / pow(-0.0, 3.0) == -far, "zero")
+    check(pow(far, -1.0) == 0.0 && pow(-far, 3.0) == -far && pow(0.5, far) == 0.0 && pow(2.0, 1024.0) == far && pow(2.0, -1080.0) == 0.0, "far")
+    check(pow(2.0, -1074.0) > 0.0 && pow(10.0, 15.0) == 1000000000000000.0 && pow(3.0, 20.0) == 3486784401.0, "exact")
+    check(exp(0.0) == 1.0 && exp(far) == far && exp(-far) == 0.0 && exp(710.0) == far && exp(-746.0) == 0.0 && exp(none) != exp(none), "exp")
+    check(ln(1.0) == 0.0 && ln(0.0) == -far && ln(far) == far && ln(-1.0) != ln(-1.0), "ln")
+    check(log10(1000.0) == 3.0 && log2(1024.0) == 10.0 && log2(0.0) == -far && log10(-1.0) != log10(-1.0), "log")
+    check(near(asin(1.0), PI / 2.0) && near(asin(-1.0), -PI / 2.0) && asin(0.0) == 0.0 && asin(1.1) != asin(1.1), "asin")
+    check(acos(1.0) == 0.0 && near(acos(-1.0), PI) && near(acos(0.0), PI / 2.0) && acos(-1.1) != acos(-1.1), "acos")
+    // Large angles need many digits of PI.
+    angles(1000000.0, -0.34999350217129294, 0.9367521275331447, -0.373624453987599)
+    angles(1048576.5, 0.7425208640927718, 0.669822936593637, 1.1085330518373078)
+    angles(1.0e17, -0.4645301048353727, -0.8855573282976307, 0.5245624309025501)
+    angles(4.611686018427388e18, -0.7029224436192089, -0.7112665029764864, 0.9882687300437184)
+    angles(1.0e300, -0.8178819121159085, -0.5753861119575491, 1.4214488238747245)
+    check(minus(sin(-0.0)) && minus(tan(-0.0)) && minus(atan(-0.0)) && sin(far) != sin(far) && cos(none) != cos(none), "angles of nothing")
+    check(near(atan(far), PI / 2.0) && atan(1.0) == PI / 4.0 && atan(none) != atan(none), "atan")
+    check(atan2(0.0, 1.0) == 0.0 && atan2(0.0, -1.0) == PI && atan2(-0.0, -1.0) == -PI && minus(atan2(-0.0, 1.0)) && atan2(0.0, -0.0) == PI, "atan2 on the axis")
+    check(near(atan2(far, -far), 3.0 * PI / 4.0) && atan2(1.0, 0.0) == PI / 2.0 && atan2(1.0, none) != atan2(1.0, none), "atan2 far away")
+    check(near(hypot(3.0e200, 4.0e200), 5.0e200) && near(hypot(3.0e-200, 4.0e-200), 5.0e-200) && hypot(none, -far) == far && hypot(1.0, none) != hypot(1.0, none) && hypot(-2.0, 0.0) == 2.0, "hypot")
+    // Close to 1, at the borders of the tables, and results at the end of what fits.
+    logs(1.0027248972118694, 0.0027211914098883394, 0.003925849352355554, 0.001181798413517036)
+    logs(0.9961259117437202, -0.0038816119741729217, -0.005599982345794493, -0.0016857626612728875)
+    logs(0.7071067811865476, -0.3465735902799726, -0.4999999999999999, -0.15051499783199057)
+    logs(1.41015625, 0.34370051385331846, 0.495855026887171, 0.14926723659380836)
+    check(close(pow(1.1, 700.3), 9.711748256746378e+28) && close(pow(0.9999999, 6900000000.0), 2.1716641464235057e-300) && pow(-3.0, 5.0) == -243.0, "pow")
+    check(close(pow(3.7e-310, -0.97), 1.4087837310394802e+300) && close(pow(123456.789, 59.5), 8.813352520357639e+302), "pow far")
+    check(close(pow(1.0000000001, 7000000000000.0), 1.014290763491529e+304), "pow close to 1")
+    check(close(exp(708.5), 4.984716099444166e+307) && close(exp(-708.0), 3.307553003638408e-308) && close(exp(0.3), 1.3498588075760032) && close(exp(-37.0), 8.533047625744066e-17), "exp far")
+    check(near(exp(1.0), E) && near(tan(PI / 4.0), 1.0) && near(ln(E), 1.0) && near(pow(E, 2.0), exp(2.0)), "known")
+    print("ok")
+}

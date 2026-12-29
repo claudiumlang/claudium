@@ -1,0 +1,285 @@
+// Running other programs, and the environment.
+import "std/io"
+
+/// What a program wrote, and its exit code; minus the signal if one ended it.
+struct Output { code: i64, out: str, err: str }
+
+/// The system keeps the environment after the arguments.
+fn __env() -> i64 {
+    __load::<i64>(__rt() + 24) + (__load::<i64>(__rt() + 16) + 1) * 8
+}
+/// Every environment variable with its value.
+fn env_vars() -> [(str, str)] {
+    var all: [(str, str)] = []
+    var at = __env()
+    while __load::<i64>(at) != 0 {
+        let s = __text_at(__load::<i64>(at))
+        let i = __find_byte(s, '=')
+        if i >= 0 { push(mut all, (copy(s[..i]), copy(s[i + 1..]))) }
+        at += 8
+    }
+    all
+}
+fn env_var(name: str) -> Option<str> {
+    for v in env_vars() { if v.0 == name || __os() == 2 && __same_name(v.0, name) { return Some(copy(v.1)) } }
+    None
+}
+/// On Windows, capital letters make no difference in names.
+fn __same_name(a: str, b: str) -> bool {
+    if len(a) != len(b) { return false }
+    for i in 0..len(a) { if __small(a[i]) != __small(b[i]) { return false } }
+    true
+}
+fn __small(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+/// The same as below on Windows, where names may leave out `.exe`.
+fn __program_exe(name: str) -> Result<str, str> {
+    if __find_byte(name, 0) >= 0 { return Err(__error(-22)) }
+    // The system ignores these at the end of a name.
+    var n = len(name)
+    while n > 0 && (name[n - 1] == '.' || name[n - 1] == ' ') { n -= 1 }
+    // The program that reads such files takes arguments apart in its own way, so
+    // nothing passed to them would be safe.
+    if n > 4 && (__same_name(name[n - 4..n], ".bat") || __same_name(name[n - 4..n], ".cmd")) {
+        return Err("{name}: run it with `cmd` and `/c`, and only with arguments you trust")
+    }
+    var (whole, dot) = (false, false)
+    for c in name[..n] {
+        if c == '/' || c == '\\' || c == ':' { whole = true; dot = false }
+        if c == '.' { dot = true }
+    }
+    let file = "{name[..n]}{if dot { "" } else { ".exe" }}"
+    if n > 0 && whole { return Ok(file) }
+    let path = unwrap_or(env_var("PATH"), "")
+    var from = 0
+    for i in 0..=len(path) {
+        if i < len(path) && path[i] != ';' { continue }
+        let full = "{path[from..i]}\\{file}"
+        if n > 0 && i > from && __on_path(21, full, 1, 0) == 0 && __on_path(2, full, 524288 + 65536, 0) == -20 { return Ok(full) }
+        from = i + 1
+    }
+    Err("there is no program called {name}")
+}
+/// The path of a program, looked for in the folders of PATH unless it has a `/`.
+fn __program(name: str) -> Result<str, str> {
+    if __os() == 2 { return __program_exe(name) }
+    if __find_byte(name, '/') >= 0 { return Ok(copy(name)) }
+    let path = unwrap_or(env_var("PATH"), "/usr/local/bin:/usr/bin:/bin")
+    var from = 0
+    for i in 0..=len(path) {
+        if i < len(path) && path[i] != ':' { continue }
+        let full = "{path[from..i]}/{name}"
+        // An empty entry would mean the current folder, which is a trap.
+        if i > from && len(name) > 0 && __on_path(21, full, 1, 0) == 0 && __on_path(2, full, 524288 + 65536, 0) == -20 { return Ok(full) }
+        from = i + 1
+    }
+    Err("there is no program called {name}")
+}
+/// `ours` is the end that stays here: 0 for reading, 1 for writing. Windows has to
+/// know, to wait for several at once.
+fn __pipe(ours: i64) -> Result<[i32; 2], str> {
+    let raw: [i32; 2] = [0; 2]
+    let r = __syscall(293, __addr(raw), 524288, ours)
+    if r < 0 { return Err(__error(r)) }
+    Ok(raw)
+}
+/// Where a program starts, "" for here, and which variables it gets besides ours.
+struct __Setting { folder: str, vars: [(str, str)] }
+
+/// Starts a program with these as its first three files; gives its number.
+fn __start_program(name: str, args: [str], files: [i64; 3], setting: __Setting) -> Result<i64, str> {
+    var path = "{__program(name)?}\0"
+    let folder = "{setting.folder}\0"
+    if setting.folder != "" {
+        let fd = __on_path(2, setting.folder, 524288 + 65536, 0)
+        if fd < 0 { return Err("{setting.folder}: {__error(fd)}") }
+        __syscall(3, fd)
+        // It is found from here, not from there.
+        if __os() != 2 && path[0] != '/' {
+            var here = ""
+            __grow_str(mut here, 4096)
+            let n = __syscall(79, __ptr(here), 4096)
+            if n < 0 { return Err(__error(n)) }
+            __set_len(here, n - 1)
+            path = "{here}/{path}"
+        }
+    }
+    var own: [str] = []
+    var vars: [i64] = []
+    if len(setting.vars) > 0 {
+        for v in setting.vars {
+            if len(v.0) == 0 || __find_byte(v.0, '=') >= 0 || __find_byte(v.0, 0) >= 0 || __find_byte(v.1, 0) >= 0 { return Err("a wrong variable: {v.0}") }
+            push(mut own, "{v.0}={v.1}\0")
+        }
+        var at = __env()
+        while __load::<i64>(at) != 0 {
+            let s = __text_at(__load::<i64>(at))
+            let known = copy(s[..max(__find_byte(s, '='), 0)])
+            var stays = true
+            for v in setting.vars { if v.0 == known || __os() == 2 && __same_name(v.0, known) { stays = false } }
+            if stays { push(mut vars, __load::<i64>(at)) }
+            at += 8
+        }
+        for v in own { push(mut vars, __ptr(v)) }
+        push(mut vars, 0)
+    }
+    let env = if len(vars) > 0 { __ptr(vars) } else { __env() }
+    let there = if setting.folder != "" { __ptr(folder) } else { 0 }
+    // Everything is made before the split: the new process may only do system calls.
+    var texts = ["{name}\0"]
+    for a in args {
+        if __find_byte(a, 0) >= 0 { return Err("an argument has a zero byte in it") }
+        push(mut texts, "{a}\0")
+    }
+    var list: [i64] = []
+    for t in texts { push(mut list, __ptr(t)) }
+    push(mut list, 0)
+    if __os() >= 2 {
+        flush()
+        let r = __syscall(1002, __ptr(path), __ptr(list), __addr(files), env, there)
+        return if r < 0 { Err("{name}: {__error(r)}") } else { Ok(r) }
+    }
+    let trouble = __pipe(0)?
+    flush()
+    // The new process uses this one's memory until it runs the program, and this thread
+    // stands still that long. That saves copying the tables of all memory. It must not get
+    // signals meanwhile, whose functions would work on our memory.
+    let all: [i64; 1] = [-1]
+    let old: [i64; 1] = [0]
+    let what: [i64; 9] = [__ptr(path), __ptr(list), env, trouble[1] as i64, files[0], files[1], files[2], __addr(old), there]
+    let body = fn(at: i64) { __become(at) }
+    let stack = __alloc(65536)
+    __store(stack + 65520, __load::<i64>(__addr(body)))
+    __store(stack + 65528, __addr(what))
+    __syscall(14, 2, __addr(all), __addr(old), 8)
+    let pid = __clone(0x4111, stack + 65520, 0, 0)
+    __syscall(14, 2, __addr(old), 0, 8)
+    __free(stack, 65536)
+    __syscall(3, trouble[1] as i64)
+    if pid < 0 {
+        __syscall(3, trouble[0] as i64)
+        return Err(__error(pid))
+    }
+    // The pipe closes by itself once the program runs.
+    let why: [i64; 1] = [0]
+    var n = -4
+    while n == -4 { n = __syscall(0, trouble[0] as i64, __addr(why), 8) }
+    __syscall(3, trouble[0] as i64)
+    if n == 8 {
+        _ = __finish(pid)
+        return Err("{name}: {__error(why[0])}")
+    }
+    Ok(pid)
+}
+/// The new process, up to the start of its program. At `at` are the path, the arguments,
+/// the environment, where to report trouble, the three files, and where the signals to be
+/// blocked are, and the folder or 0. Only does system calls.
+fn __become(at: i64) {
+    let none: [i64; 8] = [0; 8]
+    for signal in 1..65 {
+        let now: [i64; 8] = [0; 8]
+        // Functions for signals are ours. What is ignored stays ignored.
+        if __syscall(13, signal, 0, __addr(now), 8) == 0 && now[0] != 0 && now[0] != 1 { __syscall(13, signal, __addr(none), 0, 8) }
+    }
+    __syscall(14, 2, __load::<i64>(at + 56), 0, 8)
+    // Out of the way first: if we were started without the usual three files,
+    // these may have their numbers. 1030 copies to a free number from 3 on.
+    let report = __syscall(72, __load::<i64>(at + 24), 1030, 3)
+    let a = __syscall(72, __load::<i64>(at + 32), 1030, 3)
+    let b = __syscall(72, __load::<i64>(at + 40), 1030, 3)
+    let c = __syscall(72, __load::<i64>(at + 48), 1030, 3)
+    __syscall(33, a, 0)
+    __syscall(33, b, 1)
+    __syscall(33, c, 2)
+    // Tasks have raised how many files we may open. What was allowed before is best there.
+    let few = __load::<i64>(__rt() + __AT_FILES)
+    let limit: [i64; 2] = [0; 2]
+    if few != 0 && __syscall(302, 0, 7, 0, __addr(limit)) == 0 {
+        __store(__addr(limit), min(few, limit[1]))
+        __syscall(302, 0, 7, __addr(limit), 0)
+    }
+    let folder = __load::<i64>(at + 64)
+    let why: [i64; 1] = [if folder != 0 { __syscall(80, folder) } else { 0 }]
+    if why[0] >= 0 { __store(__addr(why), __syscall(59, __load::<i64>(at), __load::<i64>(at + 8), __load::<i64>(at + 16))) }
+    __syscall(1, report, __addr(why), 8)
+    __syscall(231, 127)
+}
+fn __finish(pid: i64) -> i64 {
+    let status: [i32; 1] = [0]
+    while __syscall(61, pid, __addr(status), 0, 0) == -4 {}
+    let s = status[0] as i64
+    // Windows knows no signals. What went wrong there gives a code below zero too.
+    if __os() == 2 { return s }
+    if s & 127 != 0 { 0 - (s & 127) } else { s >> 8 & 255 }
+}
+/// Runs a program to its end, with no input, and collects what it writes.
+/// Arguments are passed as they are; no shell looks at them.
+fn run(program: str, args: [str]) -> Result<Output, str> {
+    run_with(program, args, "")
+}
+/// The same, with `input` as its standard input.
+fn run_with(program: str, args: [str], input: str) -> Result<Output, str> {
+    run_in("", [], program, args, input)
+}
+/// The same, starting in another folder and with these environment variables besides the
+/// ones there are. The program is found from here, not from there.
+fn run_in(folder: str, vars: [(str, str)], program: str, args: [str], input: str) -> Result<Output, str> {
+    let a = __pipe(1)?
+    var to = __stream(a[1] as i64, false)?
+    let from_us = __stream(a[0] as i64, false)?
+    let b = __pipe(0)?
+    let out = __stream(b[0] as i64, false)?
+    let its_out = __stream(b[1] as i64, false)?
+    let c = __pipe(0)?
+    let err = __stream(c[0] as i64, false)?
+    let its_err = __stream(c[1] as i64, false)?
+    let pid = __start_program(program, args, [from_us.fd, its_out.fd, its_err.fd], __Setting { folder: copy(folder), vars: copy(vars) })?
+    drop(from_us)
+    drop(its_out)
+    drop(its_err)
+    var result = Output { code: 0, out: "", err: "" }
+    if __os() == 2 {
+        let all: [i64; 7] = [to.fd, out.fd, err.fd, __ptr(input), len(input), __addr(result.out), __addr(result.err)]
+        // Closed in there, as soon as everything is written.
+        to.fd = -1
+        __syscall(1012, __addr(all))
+        result.code = __finish(pid)
+        return Ok(result)
+    }
+    __syscall(72, to.fd, 4, 2048)
+    var feed = Some(to)
+    var done = 0
+    var (more_out, more_err) = (true, true)
+    let old = __calm()
+    // All three at once: a program that waits for one while we wait for
+    // another would never end.
+    while more_out || more_err {
+        if done == len(input) { feed = None }
+        let feeding = if feed is Some(f) { f.fd } else { -1 }
+        let wait_for: [i64; 3] = [
+            (if more_out { out.fd } else { -1 }) & 0xFFFFFFFF | 1 << 32,
+            (if more_err { err.fd } else { -1 }) & 0xFFFFFFFF | 1 << 32,
+            feeding & 0xFFFFFFFF | 4 << 32
+        ]
+        if __syscall(7, __addr(wait_for), 3, -1) < 0 { continue }
+        if wait_for[0] >> 48 != 0 { more_out = __collect(out.fd, mut result.out) }
+        if wait_for[1] >> 48 != 0 { more_err = __collect(err.fd, mut result.err) }
+        if wait_for[2] >> 48 != 0 {
+            let n = __syscall(1, feeding, __ptr(input) + done, len(input) - done)
+            if n > 0 { done += n } else if n != -11 && n != -4 { done = len(input) }
+        }
+    }
+    feed = None
+    __calm_end(old)
+    result.code = __finish(pid)
+    Ok(result)
+}
+fn __collect(fd: i64, mut to: str) -> bool {
+    if __cap(to) - len(to) < 4096 { __grow_str(mut to, len(to) + 32768) }
+    let n = __syscall(0, fd, __ptr(to) + len(to), __cap(to) - len(to))
+    if n > 0 { __set_len(to, len(to) + n) }
+    n > 0 || n == -4
+}
+/// Runs a program in the same terminal, and gives its exit code.
+fn run_here(program: str, args: [str]) -> Result<i64, str> {
+    Ok(__finish(__start_program(program, args, [0, 1, 2], __Setting { folder: "", vars: [] })?))
+}

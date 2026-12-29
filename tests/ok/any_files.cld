@@ -1,0 +1,28 @@
+//skip wasm
+// Files and folders the way every system has them.
+import "std/files"
+import "std/io"
+import "std/time"
+fn main() {
+    let dir = unwrap(temp_folder())
+    let path = path_join(dir, "ä b.txt")
+    print("{write_file(path, "one\ntwo\n") is Ok(_)} {append_file(path, "three") is Ok(_)} {read_file(path)}")
+    //> true true Ok("one\ntwo\nthree")
+    print("{make_folder(path_join(dir, "in")) is Ok(_)} {make_folder(path_join(dir, "in"))}")
+    //> true Ok(false)
+    let copied = path_join(dir, "in/copy")
+    print("{copy_file(path, copied)} {unwrap(file_info(copied)).size} {unwrap(file_info(dir)).folder}")
+    //> Ok(13) 13 true
+    print("{rename_file(copied, path_join(dir, "in/z")) is Ok(_)} {file_exists(copied)} {list_folder(dir)} {list_folder(path_join(dir, "in"))}")
+    //> true false Ok(["in", "ä b.txt"]) Ok(["z"])
+    if true {
+        var f = unwrap(open_file(path))
+        print("{read_some(mut f, 3)} {move_to(mut f, 4) is Ok(_)} {read_some(mut f, 3)} {read_file(dir)} {read_file(path_join(dir, "no"))}")
+        //> Ok("one") true Ok("two") Err("it is a folder") Err("no such file or folder")
+    }
+    print("{abs(unix_time() - unwrap(file_info(path)).changed) < 60.0} {remove_file(path) is Ok(_)} {file_exists(path)}")
+    //> true true false
+    let inner = path_join(dir, "in")
+    print("{remove_folder(inner)} {remove_file(path_join(inner, "z")) is Ok(_)} {remove_folder(inner) is Ok(_)} {remove_folder(dir) is Ok(_)} {file_exists(dir)}")
+    //> Err("the folder is not empty") true true true false
+}

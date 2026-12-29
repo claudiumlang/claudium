@@ -1,0 +1,18 @@
+// Sorts 3 million numbers, then 300 thousand records by a computed order.
+struct Item { key: i64, id: i64, weight: f64 }
+fn heavier(a: Item, b: Item) -> bool { a.weight > b.weight || a.weight == b.weight && a.id < b.id }
+fn main() {
+    var x: u64 = 12345
+    var xs: [i64] = []
+    var items: [Item] = []
+    for i in 0..3000000 {
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        push(mut xs, (x >> 20) as i64)
+        if i % 10 == 0 { push(mut items, Item { key: i, id: i, weight: (x % 1000) as f64 }) }
+    }
+    sort(mut xs)
+    sort_by(mut items, heavier)
+    print("{xs[0]} {xs[1500000]} {xs[2999999]} {items[0].id} {items[299999].id}")
+}

@@ -1,0 +1,147 @@
+import "std/set"
+import "std/sorted"
+import "std/queue"
+import "std/random"
+
+struct Job { name: str, rank: i64 }
+
+fn sets() {
+    var s = set_of(["a", "b", "a"])
+    print("{s.items} {add(mut s, "c")} {add(mut s, "a")} {take_out(mut s, "a")} {take_out(mut s, "x")} {s.items}")
+    //> ["a", "b"] true false true false ["c", "b"]
+    let (a, b) = (set_of([1, 2, 3]), set_of([3, 4]))
+    print("{union(a, b).items} {common(a, b).items} {minus(a, b).items} {same_items(a, set_of([3, 2, 1]))} {same_items(a, b)}")
+    //> [1, 2, 3, 4] [3] [1, 2] true false
+    // Against a plain list.
+    var r = rng(5)
+    var here = list(300, false)
+    var t: Set<i64> = new_set()
+    for _ in 0..20000 {
+        let k = below(mut r, 300)
+        if below(mut r, 2) == 0 {
+            assert(add(mut t, k) == !here[k])
+            here[k] = true
+        } else {
+            assert(take_out(mut t, k) == here[k])
+            here[k] = false
+        }
+    }
+    for k in 0..300 { assert(has_item(t, k) == here[k]) }
+}
+fn sorted() {
+    var m: Sorted<str, i64> = new_sorted()
+    print("{lowest(m)} {highest(m)} {look(m, "a")} {before(m, "a")} {at_or_after(m, "a")} {take_key(mut m, "a")}")
+    //> None None None None None None
+    for w in ["pear", "fig", "apple", "kiwi"] { _ = put(mut m, copy(w), len(w)) }
+    print("{put(mut m, "fig", 30)} {look(m, "fig")} {look(m, "f")} {m.count}")
+    //> Some(3) Some(30) None 4
+    each(m, fn(k, v) { write("{k}={v} ") })
+    each_between(m, "b", "pear", fn(k, v) { write("({k}) ") })
+    print("{lowest(m)} {highest(m)} {before(m, "fig")} {at_or_after(m, "g")} {at_or_after(m, "z")}")
+    //> apple=5 fig=30 kiwi=4 pear=4 (fig) (kiwi) Some(("apple", 5)) Some(("pear", 4)) Some(("apple", 5)) Some(("kiwi", 4)) None
+
+    // Against a plain list, with enough keys for many blocks.
+    var r = rng(9)
+    var there: [Option<i64>] = list(3000, None)
+    var t: Sorted<i64, str> = new_sorted()
+    for step in 0..60000 {
+        let k = below(mut r, 3000)
+        let shown = fn(o: Option<i64>) -> Option<str> { match o { Some(n) => Some("{n}"), None => None } }
+        if below(mut r, 5) < 3 {
+            assert(put(mut t, k, "{step}") == shown(there[k]))
+            there[k] = Some(step)
+        } else {
+            assert(take_key(mut t, k) == shown(there[k]))
+            there[k] = None
+        }
+        if step % 1000 == 0 { check(t, there) }
+    }
+    check(t, there)
+    for k in 0..3000 { _ = take_key(mut t, k) }
+    print("{t.count} {len(t.blocks)}")
+    //> 0 0
+    var up: Sorted<i64, i64> = new_sorted()
+    for i in 0..1000 { _ = put(mut up, i, i) }
+    print("{len(up.blocks)}")
+    //> 8
+}
+fn check(t: Sorted<i64, str>, there: [Option<i64>]) {
+    var keys: [i64] = []
+    for b in t.blocks {
+        assert(len(b.keys) > 0 && len(b.keys) <= 128)
+        extend(mut keys, b.keys)
+    }
+    var want: [i64] = []
+    for i, o in there { if o is Some(_) { push(mut want, i) } }
+    assert(keys == want && t.count == len(want))
+    for k in 0..3000 by 37 {
+        let next = if at_or_after(t, k) is Some((n, _)) { n } else { 3000 }
+        let last = if before(t, k) is Some((n, _)) { n } else { -1 }
+        for i in last + 1..next { assert(there[i] is None) }
+        assert(last < k && k <= next)
+    }
+}
+fn queues() {
+    var q: Queue<str> = new_queue()
+    print("{dequeue(mut q)} {dequeue_last(mut q)} {peek_at(q, 0)}")
+    //> None None None
+    for i in 0..20 { if i % 3 == 0 { enqueue_first(mut q, "f{i}") } else { enqueue(mut q, "e{i}") } }
+    while q.count > 14 { write("{dequeue(mut q)} {dequeue_last(mut q)} ") }
+    print("{peek_at(q, 0)} {peek_at(q, 13)} {peek_at(q, 14)} {peek_at(q, -1)}")
+    //> Some("f18") Some("e19") Some("f15") Some("e17") Some("f12") Some("e16") Some("f9") Some("e14") None None
+    var n: Queue<i64> = new_queue()
+    var (sent, got) = (0, 0)
+    for round in 0..500 {
+        for _ in 0..round % 7 { enqueue(mut n, sent); sent += 1 }
+        for _ in 0..round % 5 { if dequeue(mut n) is Some(x) { assert(x == got); got += 1 } }
+    }
+    assert(n.count == sent - got)
+    // Where the first one is and what was there before make no difference.
+    var one: Queue<i64> = new_queue()
+    var other: Queue<i64> = new_queue()
+    for i in 0..12 { enqueue(mut one, i) }
+    for _ in 0..9 { _ = dequeue(mut one) }
+    for i in 9..12 { enqueue(mut other, i) }
+    print("{one == other} {one}")
+    //> true [9, 10, 11]
+    enqueue(mut other, 0)
+    print(one == other)
+    //> false
+    var words: Queue<str> = new_queue()
+    enqueue(mut words, "b")
+    enqueue_first(mut words, "a")
+    // Different blocks, the same entries.
+    var up: Sorted<i64, i64> = new_sorted()
+    var down: Sorted<i64, i64> = new_sorted()
+    for i in 0..1000 {
+        _ = put(mut up, i, -i)
+        _ = put(mut down, 999 - i, i - 999)
+    }
+    print("{words} {set_of([2, 1])} {up == down} {len("{up}")}")
+    //> ["a", "b"] {2, 1} true 10779
+    _ = put(mut up, 500, 0)
+    print(up == down)
+    //> false
+
+    var h = new_heap(fn(a: Job, b: Job) { a.rank < b.rank })
+    for i, w in ["later", "now", "soon", "never"] { heap_push(mut h, Job { name: copy(w), rank: [5, 1, 3, 9][i] }) }
+    while heap_pop(mut h) is Some(j) { write("{j.name} ") }
+    print("|")
+    //> now soon later never |
+    var r = rng(3)
+    var xs: [i64] = []
+    var big = new_heap(fn(a: i64, b: i64) { a > b })
+    for _ in 0..2000 {
+        let x = below(mut r, 500)
+        push(mut xs, x)
+        heap_push(mut big, x)
+    }
+    sort(mut xs)
+    while heap_pop(mut big) is Some(x) { assert(pop(mut xs) == Some(x)) }
+    assert(len(xs) == 0)
+}
+fn main() {
+    sets()
+    sorted()
+    queues()
+}

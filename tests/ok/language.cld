@@ -1,0 +1,153 @@
+// Structs, enums, matching, generics, loops and constants.
+const SIZE: i64 = 4
+const NAMES: [str; 3] = ["zero", "one", "two"]
+const BIG: u64 = 1 << 40
+struct Point { x: i64, y: i64 }
+struct Pair<A, B> { a: A, b: B }
+enum Color { Red, Green, Blue }
+enum Shape {
+    Circle(f64)
+    Rect(f64, f64)
+    Named(str, Point)
+    Empty
+}
+fn area(s: Shape) -> f64 {
+    match s {
+        Circle(r) => 3.0 * r * r
+        Rect(w, h) => w * h
+        Named(_, p) => (p.x * p.y) as f64
+        Empty => 0.0
+    }
+}
+fn flip<A, B>(move p: Pair<A, B>) -> Pair<B, A> { Pair { a: p.b, b: p.a } }
+fn biggest<T>(xs: [T]) -> Option<T> {
+    if len(xs) == 0 { return None }
+    var best = 0
+    for i in 1..len(xs) {
+        if xs[i] > xs[best] { best = i }
+    }
+    Some(copy(xs[best]))
+}
+fn apply(xs: [i64], f: fn(i64) -> i64) -> [i64] {
+    var out: [i64] = []
+    for x in xs { push(mut out, f(x)) }
+    out
+}
+fn double(x: i64) -> i64 { x * 2 }
+fn describe(n: i64) -> str {
+    match n {
+        0 => "none"
+        1 | 2 | 3 => "few"
+        -1 => "less"
+        _ => "many"
+    }
+}
+fn word(s: str) -> i64 {
+    match s {
+        "one" => 1
+        "two" => 2
+        _ => 0
+    }
+}
+fn divide(a: i64, b: i64) -> Result<i64, str> {
+    if b == 0 { return Err("cannot divide {a} by zero") }
+    Ok(a / b)
+}
+fn chain(a: i64, b: i64, c: i64) -> Result<i64, str> { Ok(divide(divide(a, b)?, c)?) }
+fn collatz(start: i64) -> i64 {
+    var n = start
+    var steps = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { n * 3 + 1 }
+        steps += 1
+    }
+    steps
+}
+fn move_by(mut p: Point, dx: i64) { p.x += dx }
+fn many(a: i64, b: f64, c: i64, d: f32, e: i64, f: u8, g: i64, h: i64, i: i64, j: f64, k: str) -> str {
+    "{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k}"
+}
+
+fn main() {
+    print("{SIZE} {NAMES[2]} {BIG} {len(NAMES)}")
+    var p = Point { x: 1, y: 2 }
+    move_by(mut p, 10)
+    p.y = p.x * 2
+    print("{p} {p == Point { x: 11, y: 22 }} {p.x > p.y}")
+    print(flip(Pair { a: 1, b: "b" }))
+    print("{area(Circle(2.0))} {area(Rect(2.0, 3.5))} {area(Named("n", p))} {area(Empty)}")
+    print("{Red} {Color.Blue} {[Green, Red]} {Red == Red} {Red == Blue}")
+    print("{biggest([3, 9, 2])} {biggest(["b", "c", "a"])} {biggest::<f64>([])}")
+    print(apply([1, 2, 3], double))
+    print("{describe(0)} {describe(2)} {describe(-1)} {describe(99)} {word("two")} {word("x")}")
+    print("{divide(7, 2)} {divide(1, 0)} {chain(100, 5, 2)} {chain(1, 1, 0)}")
+    print(collatz(27))
+    var grid: [[i64; 3]; 2] = [[1, 2, 3], [4, 5, 6]]
+    grid[1][2] = 60
+    for row in grid {
+        for i, v in row { write("{i}:{v} ") }
+    }
+    print("|")
+    for mut row in grid {
+        for mut v in row { v *= 10 }
+    }
+    print("{grid} {len(grid)}")
+    let zeros = [0; 5]
+    print(zeros)
+    var xs = [10, 20, 30, 40, 50]
+    print("{xs[1..3]} {xs[3..]} {xs[..2]} {len(xs[..])} {sum(xs[1..4])}")
+    for i, mut x in xs { x += i }
+    print(xs)
+    var n = 0
+    while true {
+        n += 1
+        if n == 3 { continue }
+        if n > 6 { break }
+        write("{n} ")
+    }
+    print("|")
+    let s = "héllo\t\"q\" \{x\} \x41"
+    print("{s} {len(s)} {s[0] as i64} {[s]}")
+    print("{"a" < "b"} {"abc" < "abd"} {"ab" < "abc"} {"b" > "abc"} {"" == ""} {"a" != "a"}")
+    print(many(1, 2.5, 3, 4.5, 5, 6, 7, 8, 9, 10.5, "end"))
+    let t = true && !false || panic_if_run()
+    print(t)
+    let c = 'x'
+    print("{c} {c == 120} {if c > 'a' { "later" } else { "first" }}")
+    var fs = [2.5, -1.0, 9.0]
+    sort(mut fs)
+    print(fs)
+    let nested = Some(Some(3))
+    match nested {
+        Some(inner) => match inner {
+            Some(v) => print("got {v}")
+            None => print("inner none")
+        }
+        None => print("none")
+    }
+    assert(1 + 1 == 2)
+}
+fn panic_if_run() -> bool { panic("must not run") }
+//> 4 two 1099511627776 3
+//> Point { x: 11, y: 22 } true false
+//> Pair { a: "b", b: 1 }
+//> 12.0 7.0 242.0 0.0
+//> Red Blue [Green, Red] true false
+//> Some(9) Some("c") None
+//> [2, 4, 6]
+//> none few less many 2 0
+//> Ok(3) Err("cannot divide 1 by zero") Ok(10) Err("cannot divide 1 by zero")
+//> 111
+//> 0:1 1:2 2:3 0:4 1:5 2:60 |
+//> [[10, 20, 30], [40, 50, 600]] 2
+//> [0, 0, 0, 0, 0]
+//> [20, 30] [40, 50] [10, 20] 5 90
+//> [10, 21, 32, 43, 54]
+//> 1 2 4 5 6 |
+//> héllo	"q" {x} A 16 104 ["héllo\t\"q\" \{x\} A"]
+//> true true true true true false
+//> 1 2.5 3 4.5 5 6 7 8 9 10.5 end
+//> true
+//> 120 true later
+//> [-1.0, 2.5, 9.0]
+//> got 3

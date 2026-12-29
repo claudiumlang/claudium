@@ -1,0 +1,117 @@
+//error 1:30 expected i64, found f64
+fn main() { let x: i64 = 1.5 as f64 }
+//error 3:17 expected f64, found i64
+fn main() {
+    let n = 1
+    print(1.5 * n)
+}
+//error 4:7 convert it with `as i64`
+fn f(x: i64) {}
+fn main() {
+    let a: u8 = 1
+    f(a)
+}
+//error 1:25 does not fit in u8
+fn main() { let x: u8 = 256 }
+//error 1:25 does not fit in u8
+fn main() { let x: u8 = -1 }
+//error 1:19 number is too large for 64 bits
+fn main() { print(18446744073709551616) }
+//error 1:26 does not fit in i64
+fn main() { let x: i64 = 9223372036854775808 }
+//error 2:13 this match does not handle: Blue
+enum Color { Red, Blue }
+fn main() { match Red { Red => {} } }
+//error 2:36 already handled above
+enum Color { Red, Blue }
+fn main() { match Red { Red => {}, Red => {}, _ => {} } }
+//error 1:32 an earlier arm covers everything
+fn main() { match 1 { _ => {}, 2 => {} } }
+//error 1:13 this match does not handle
+fn main() { match 1 { 2 => {} } }
+//error 1:19 unknown name `y`
+fn main() { print(y) }
+//error 1:13 unknown function `foo`
+fn main() { foo() }
+//error 1:9 unknown type `Foo`
+fn f(x: Foo) {}
+fn main() {}
+//error 2:29 has no field `z`
+struct P { x: i64 }
+fn main() { print(P { x: 1 }.z) }
+//error 2:21 P is missing: y
+struct P { x: i64, y: i64 }
+fn main() { let p = P { x: 1 } }
+//error 2:13 `f` takes 1 argument, found 2
+fn f(x: i64) {}
+fn main() { f(1, 2) }
+//error 1:1 contains itself
+struct Node { next: Node }
+fn main() {}
+//error 1:1 contains itself
+struct A { b: B }
+enum B { X(A), Y }
+fn main() {}
+//error 1:22 does not fit on the stack
+fn main() { let xs = [0; 100000000] }
+//error 1:18 does not fit on the stack
+struct Big { xs: [[i64; 1000]; 1000] }
+fn main() {}
+//error 1:17 this function must return i64
+fn f() -> i64 { return }
+fn main() {}
+//error 1:17 can reach its end without a value
+fn f() -> i64 { }
+fn main() {}
+//error 2:4 is declared twice
+fn f() {}
+fn f() {}
+fn main() {}
+//error 1:4 `main` takes no parameters
+fn main(x: i64) {}
+//error 1:22 cannot tell what this empty list holds
+fn main() { let xs = [] }
+//error 1:25 comparisons cannot be chained
+fn main() { print(1 < 2 < 3) }
+//error 2:4 endless versions
+struct Box<T> { x: T }
+fn h<T>(x: T) { h([copy(x)]) }
+fn main() { h(1) }
+//error 1:22 needs an Option or a Result
+fn main() { let x = 5? }
+//error 2:36 f64 values cannot be keys
+import "std/map"
+fn main() { var m: Map<f64, i64> = new_map(); set(mut m, 1.0, 1) }
+//error 1:21 `soa` needs a struct
+fn main() { var xs: soa [str] = [] }
+//error 1:51 index 3 is outside this array
+fn main() { let xs: [i64; 3] = [1, 2, 3]; print(xs[3]) }
+//error 1:21 division by zero
+fn main() { print(1 / 0) }
+//error 1:13 only works inside a loop
+fn main() { break }
+//error 1:1 needs itself to be worked out
+const A: i64 = B
+const B: i64 = A
+fn main() { print(A) }
+//error 2:30 have no order
+struct P { x: i64 }
+fn main() { print(P { x: 1 } < P { x: 2 }) }
+//error 1:19 never return
+fn f() -> never { }
+fn main() { f() }
+//error 1:1 cannot read
+import "missing"
+fn main() {}
+//error 1:1 there is no library file
+import "std/nothing"
+fn main() {}
+//error 1:19 unknown function `__rt`
+fn main() { print(__rt()) }
+//error 2:8 a single number has no address
+fn main() { let x = 5
+ print(address(x) == null) }
+//error 3:8 have no single address
+struct P { x: f32 }
+fn main() { let x: soa [P] = []
+ print(address(x) == null) }

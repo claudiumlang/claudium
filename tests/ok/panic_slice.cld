@@ -1,0 +1,7 @@
+fn main() {
+    let s = "abc"
+    let n = len(s)
+    print(s[2..n + 1])
+}
+//stderr slice 2..4 is out of range, the length is 3
+//exit 101

@@ -1,0 +1,226 @@
+//> ok
+// Maps, sets, sorted maps, queues and heaps against the simplest thing that does the same.
+import "std/map"
+import "std/set"
+import "std/sorted"
+import "std/queue"
+
+fn check(ok: bool, what: str) { if !ok { panic(what) } }
+fn next(mut x: u64) -> i64 {
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    (x >> 1) as i64
+}
+/// The key itself, in a form that is hard on hashes: bits far up, or far apart.
+fn shape(kind: i64, k: i64) -> i64 {
+    if kind == 0 { k } else if kind == 1 { k << 44 } else { k * 0x100000001 }
+}
+fn maps(kind: i64, keys: i64, steps: i64, mut x: u64) {
+    var m: Map<i64, str> = new_map()
+    var s: Set<str> = new_set()
+    var o: Sorted<i64, i64> = new_sorted()
+    var names: Sorted<str, i64> = new_sorted()
+    // What the value of each key is, or -1.
+    var plain = list(keys, -1)
+    var count = 0
+    for step in 0..steps {
+        let k = next(mut x) % keys
+        // First mostly adding, then mostly taking out.
+        let add_it = next(mut x) % 10 < if step * 2 < steps { 7 } else { 3 }
+        let key = shape(kind, k)
+        if add_it {
+            check(put(mut o, key, step) == if plain[k] < 0 { None } else { Some(plain[k]) }, "put")
+            check(is_some(put(mut names, "key {k}", step)) == (plain[k] >= 0), "put str")
+            check(add(mut s, "{k}") == (plain[k] < 0), "add")
+            set(mut m, key, "{step}")
+            if plain[k] < 0 { count += 1 }
+            plain[k] = step
+        } else {
+            let had = plain[k]
+            check(take_key(mut o, key) == if had < 0 { None } else { Some(had) }, "take_key")
+            check(is_some(take_key(mut names, "key {k}")) == (had >= 0), "take_key str")
+            check(take_out(mut s, "{k}") == (had >= 0), "take_out")
+            check(delete(mut m, key) == if had < 0 { None } else { Some("{had}") }, "delete")
+            if had >= 0 { count -= 1 }
+            plain[k] = -1
+        }
+        check(len(m.keys) == count && len(s.items) == count && o.count == count, "count")
+        if step % (steps / 8) == 0 || step == steps - 1 {
+            var last = -1
+            for k in 0..keys {
+                let key = shape(kind, k)
+                check(get(m, key) == if plain[k] < 0 { None } else { Some("{plain[k]}") }, "get")
+                check(has_item(s, "{k}") == (plain[k] >= 0), "has_item")
+                check(look(o, key) == if plain[k] < 0 { None } else { Some(plain[k]) }, "look")
+                check(look(names, "key {k}") == look(o, key), "look str")
+                check(before(o, key) == if last < 0 { None } else { Some((shape(kind, last), plain[last])) }, "before")
+                if plain[k] >= 0 {
+                    check(at_or_after(o, if last < 0 { -5 } else { shape(kind, last) + 1 }) == Some((key, plain[k])), "at_or_after")
+                    last = k
+                }
+            }
+            var seen = 0
+            var low = -1
+            each(o, fn(k, v) { check(k > low, "in order"); low = k; seen += 1 })
+            check(seen == count, "each")
+        }
+    }
+}
+/// Sorted maps with keys of other types; `key` keeps the order.
+fn other_keys<K: Ordered>(keys: i64, key: fn(i64) -> K, mut x: u64) {
+    var o: Sorted<K, i64> = new_sorted()
+    var plain = list(keys, -1)
+    for step in 0..keys * 3 {
+        let k = next(mut x) % keys
+        if step % 4 == 3 {
+            check(take_key(mut o, key(k)) == if plain[k] < 0 { None } else { Some(plain[k]) }, "take_key")
+            plain[k] = -1
+        } else {
+            _ = put(mut o, key(k), step)
+            plain[k] = step
+        }
+    }
+    var after = -1
+    var k = keys - 1
+    while k >= 0 {
+        if plain[k] >= 0 { after = plain[k] }
+        check(look(o, key(k)) == if plain[k] < 0 { None } else { Some(plain[k]) }, "look")
+        let got = match at_or_after(o, key(k)) { Some(p) => p.1, None => -1 }
+        check(got == after, "at_or_after")
+        k -= 1
+    }
+}
+/// A heap that gets its order from a variable.
+fn heap_of(move first: fn(i64, i64) -> bool, up: bool, mut x: u64) {
+    var h = new_heap(first)
+    var pile: [i64] = []
+    for _ in 0..300 { let v = next(mut x) % 100; heap_push(mut h, v); push(mut pile, v) }
+    sort(mut pile)
+    if up { reverse(mut pile) }
+    while heap_pop(mut h) is Some(v) { check(Some(v) == pop(mut pile), "heap_of") }
+    check(len(pile) == 0, "heap_of")
+}
+fn queues(steps: i64, mut x: u64) {
+    var q: Queue<str> = new_queue()
+    var plain: [str] = []
+    var h = new_heap(fn(a: str, b: str) { a < b })
+    var pile: [str] = []
+    for step in 0..steps {
+        let text = "{next(mut x) % 50}"
+        let what = next(mut x) % 11
+        if what < 3 { enqueue(mut q, copy(text)); push(mut plain, copy(text)) }
+        if what == 3 || what == 4 { enqueue_first(mut q, copy(text)); insert(mut plain, 0, copy(text)) }
+        if what == 5 || what == 6 { check(dequeue(mut q) == if len(plain) == 0 { None } else { Some(remove(mut plain, 0)) }, "dequeue") }
+        if what == 7 { check(dequeue_last(mut q) == pop(mut plain), "dequeue_last") }
+        check(q.count == len(plain) && peek_at(q, 1) == if len(plain) > 1 { Some(copy(plain[1])) } else { None }, "peek_at")
+        if what < 6 { heap_push(mut h, copy(text)); push(mut pile, text) } else {
+            sort_by(mut pile, fn(a, b) { b < a })
+            check(heap_pop(mut h) == pop(mut pile), "heap_pop")
+        }
+    }
+}
+/// Queues of what needs no freeing are kept another way, so all kinds of items have to do.
+fn queue_of<T: Equal>(item: fn(i64) -> T, steps: i64, mut x: u64) {
+    var q: Queue<T> = new_queue()
+    var plain: [T] = []
+    for step in 0..steps {
+        // Grows for a while, then shrinks, so that it gets wider with its start anywhere.
+        let more = if step / 300 % 2 == 0 { 7 } else { 4 }
+        let front = next(mut x) % 2 == 0
+        if next(mut x) % 10 < more {
+            let k = next(mut x) % 1000
+            if front { enqueue_first(mut q, item(k)); insert(mut plain, 0, item(k)) } else { enqueue(mut q, item(k)); push(mut plain, item(k)) }
+        } else if front {
+            check(dequeue(mut q) == if len(plain) == 0 { None } else { Some(remove(mut plain, 0)) }, "dequeue")
+        } else {
+            check(dequeue_last(mut q) == pop(mut plain), "dequeue_last")
+        }
+        check(q.count == len(plain), "count")
+        if step % 50 == 0 {
+            let other = copy(q)
+            for i in -1..len(plain) + 1 { check(peek_at(other, i) == if i < 0 || i >= len(plain) { None } else { Some(copy(plain[i])) }, "peek_at") }
+        }
+    }
+}
+struct Dot { x: i32, on: bool, y: f64 }
+enum Move { Stay, Go(i64), Turn(f64, i32), Say(u8), Stop }
+enum Word { Nothing, Text(str), Pair(i32, [i64]) }
+fn a_move(k: i64) -> Move {
+    match k % 5 { 0 => Stay, 1 => Go(k), 2 => Turn(k as f64, 3), 3 => Say(k as u8), _ => Stop }
+}
+/// Every case has its own answer, and all are needed.
+fn worth(m: Move) -> i64 {
+    match m { Stay => 1, Go(n) => n * 2, Turn(a, b) => a as i64 + b as i64, Say(c) if c > 100 => 5, Say(c) => c as i64, Stop => -7 }
+}
+const NONE: Map<str, i64> = new_map()
+fn empty_ones() {
+    var m: Map<str, i64> = new_map()
+    var s: Set<i64> = new_set()
+    check(get(m, "a") is None && !has_key(m, "") && delete(mut m, "a") is None && position(m, "a") is None, "empty map")
+    check(!has_item(s, 0) && !take_out(mut s, 5) && len(minus(s, s).items) == 0, "empty set")
+    check(get(NONE, "a") is None && m == NONE, "empty constant")
+    var (n, t) = (copy(NONE), copy(s))
+    for i in 0..300 {
+        check(get(n, "{i}") is None && !has_item(t, i), "not yet")
+        set(mut n, "{i}", i)
+        check(add(mut t, i) && !add(mut t, i), "add")
+    }
+    for i in 0..300 { check(delete(mut n, "{i}") == Some(i) && take_out(mut t, i) && !has_item(t, i), "again empty") }
+    check(len(m.keys) == 0 && len(n.keys) == 0 && get(n, "7") is None && m == n && s == t, "still empty")
+    let many = list(3, new_map::<i64, i64>())
+    var other = copy(many)
+    set(mut other[1], 5, 6)
+    check(get(many[1], 5) is None && get(other[1], 5) == Some(6) && get(other[2], 5) is None, "not shared")
+}
+/// Small full maps where keys come and go all the time. After a while each group has been
+/// passed by some key, and looking for one that is not there still has to end.
+fn churn(most: i64, steps: i64, mut x: u64) {
+    var m: Map<i64, i64> = new_map()
+    for step in 0..steps {
+        if len(m.keys) == most || len(m.keys) > most / 2 && next(mut x) % 2 == 0 {
+            let key = m.keys[next(mut x) % len(m.keys)]
+            check(delete(mut m, key) == Some(-key), "churn: delete")
+            check(delete(mut m, key) is None, "churn: twice")
+        } else {
+            let key = next(mut x)
+            set(mut m, key, -key)
+        }
+        check(!has_key(m, -1 - step) && get(m, -1 - step) is None, "churn: not there")
+    }
+    for i, key in m.keys { check(position(m, key) == Some(i) && m.vals[i] == -key, "churn: position") }
+}
+fn main() {
+    var x: u64 = 88172645463325252
+    for kind in 0..3 { for keys in [3, 11, 40, 600] { maps(kind, keys, keys * 12 + 60, mut x) } }
+    for most in [13, 20, 40, 52, 208] { churn(most, 20000, mut x) }
+    empty_ones()
+    queues(3000, mut x)
+    queue_of(fn(k: i64) { k }, 3000, mut x)
+    queue_of(fn(k: i64) { k as u8 }, 3000, mut x)
+    queue_of(fn(k: i64) { Dot { x: k as i32, on: k % 3 == 0, y: k as f64 / 7.0 } }, 3000, mut x)
+    queue_of(a_move, 3000, mut x)
+    queue_of(fn(k: i64) { match k % 3 { 0 => Nothing, 1 => Text("{k}"), _ => Pair(k as i32, [k, k]) } }, 3000, mut x)
+    var sum = 0
+    for k in 0..1000 { sum = sum * 3 ^ worth(a_move(k)) }
+    var again = 0
+    for k in 0..1000 { again = again * 3 ^ [1, k * 2, k + 3, if k & 255 > 100 { 5 } else { k & 255 }, -7][k % 5] }
+    check(sum == again, "worth")
+    for n in [1, 15, 16, 17, 127, 128, 129, 250] {
+        other_keys(n, fn(k: i64) { k as u8 }, mut x)
+        other_keys(n, fn(k: i64) { (k - 100) as i16 }, mut x)
+        other_keys(n * 9, fn(k: i64) { k as f64 / 3.0 - 50.0 }, mut x)
+        other_keys(n, fn(k: i64) { "{k + 1000}" }, mut x)
+    }
+    let base = 50
+    heap_of(fn(a, b) { a < b }, true, mut x)
+    heap_of(fn(a, b) { (a - base) * 3 > (b - base) * 3 }, false, mut x)
+    // A list of blocks that is split and emptied from both ends.
+    var o: Sorted<i64, i64> = new_sorted()
+    for i in 0..1000 { _ = put(mut o, -i, i) }
+    for i in 0..1000 { check(take_key(mut o, -i) == Some(i), "from the end") }
+    for i in 0..1000 { _ = put(mut o, i, i) }
+    for i in 0..1000 { check(lowest(o) == Some((i, i)) && take_key(mut o, i) == Some(i), "from the start") }
+    check(o.count == 0 && highest(o) is None, "empty")
+    print("ok")
+}

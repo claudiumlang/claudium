@@ -1,0 +1,12 @@
+// Files can import each other, and the program's own names win.
+import "parts/shapes"
+import "parts/more/units"
+import "std/io"
+fn helper() -> str { "own" }
+fn main() {
+    print("{box_area(Box { w: 2.0, h: 3.0 })} {box_area(unit_box())} {helper()}")
+    let a = args()
+    print("{len(a)} {a[0]} {a[1]}")
+}
+//> 12.0 2.0 own
+//> 2 one two words

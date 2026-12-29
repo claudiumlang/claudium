@@ -1,0 +1,111 @@
+//> [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+//> 11 10 7 129 [3, 5]
+//> [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11]
+//> [Row { name: "ab", points: [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }], tag: Some("t11"), pair: (7, "seven") }, Row { name: "", points: [], tag: None, pair: (0, "") }]
+//> 2 0 [Point { x: 9, y: 9 }] ab! []
+//> 4 [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]
+//> 6.0 1.5 1.5
+//> 15 true
+//> true 3.0 true
+//> 42 25
+//> cbf43926
+//> hello there
+//> Some(3) None
+//> 103 50
+import "std/text"
+import "std/map"
+import "std/set"
+import "std/math"
+struct Point { x: i64, y: i64 }
+struct Row { name: str, points: [Point], tag: Option<str>, pair: (u8, str) }
+interface Shape { fn area(self) -> f64 }
+impl Shape for Point { fn area(self) -> f64 { (self.x * self.y) as f64 } }
+struct Label { text: str, by: f64 }
+impl Shape for Label { fn area(self) -> f64 { len(self.text) as f64 * self.by } }
+enum Tree { Leaf, Node(box Tree, i64, box Tree) }
+
+fn primes(n: i64) -> [i64] {
+    var out: [i64] = []
+    var k = 2
+    while len(out) < n {
+        var ok = true
+        for p in out { if k % p == 0 { ok = false } }
+        if ok { push(mut out, k) }
+        k += 1
+    }
+    out
+}
+fn words() -> Map<str, i64> {
+    var m: Map<str, i64> = new_map()
+    for i, w in split("one two three four", " ") { set(mut m, copy(w), i + 1) }
+    m
+}
+fn build(n: i64) -> Tree { if n == 0 { Leaf } else { Node(build(n - 1), n, build(n - 1)) } }
+fn count(t: Tree) -> i64 { match t { Leaf => 0, Node(l, _, r) => 1 + count(l) + count(r) } }
+fn double(x: i64) -> i64 { 2 * x }
+fn table() -> [u32; 256] {
+    var t = [0 as u32; 256]
+    for i in 0..256 {
+        var c = i as u32
+        for _ in 0..8 { c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 } }
+        t[i] = c
+    }
+    t
+}
+const N: i64 = len(PRIMES) + 1
+const PRIMES: [i64] = primes(10)
+const ROWS: [Row] = [
+    Row { name: "a" + "b", points: [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }], tag: Some("t{N}"), pair: (7, "seven") },
+    Row { name: "", points: [], tag: None, pair: (0, "") },
+]
+const COLUMNS: soa [Point] = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]
+const SHAPES: [any Shape] = [Point { x: 2, y: 3 }, Label { text: "abc", by: 0.5 }]
+const TREE: Tree = build(4)
+const HALF_TURN: f64 = PI * 2.0 / 2.0
+const SMALL: f32 = 1.5 * 2.0
+const FLAG: bool = N > 5
+const OPS: [fn(i64) -> i64] = [double, fn(x) { x * x }]
+const CRC: [u32; 256] = table()
+const GREETING: str = "hello " + "there"
+const WORDS: Map<str, i64> = words()
+
+fn crc(s: str) -> u32 {
+    var c = 0xFFFFFFFF as u32
+    for b in s { c = CRC[(c ^ b as u32) & 255] ^ (c >> 8) }
+    !c
+}
+// Neither may be made while the other constant is worked out: that would go in a circle.
+const FIRST: i64 = one_more() + two_more()
+fn one_more() -> i64 { SECOND + 1 }
+fn two_more() -> i64 { SECOND + 2 }
+const SECOND: i64 = twice_of(21) + shared()
+fn twice_of(n: i64) -> i64 { n * 2 }
+fn shared() -> i64 { twice_of(4) }
+
+fn main() {
+    print(PRIMES)
+    var mine = PRIMES
+    push(mut mine, 31)
+    print("{len(mine)} {len(PRIMES)} {PRIMES[3]} {sum(PRIMES)} {PRIMES[1..3]}")
+    var room = [0; N]
+    room[N - 1] = N
+    print(room)
+    print(ROWS)
+    for r in ROWS { write("{len(r.points)} ") }
+    var rows = ROWS
+    push(mut rows[1].points, Point { x: 9, y: 9 })
+    rows[0].name += "!"
+    print("{rows[1].points} {rows[0].name} {ROWS[1].points}")
+    print("{COLUMNS[1].y} {COLUMNS}")
+    for s in SHAPES { write("{s.area()} ") }
+    let other = copy(SHAPES)
+    print(other[1].area())
+    print("{count(TREE)} {TREE == build(4)}")
+    print("{HALF_TURN == PI} {SMALL} {FLAG}")
+    let square = copy(OPS[1])
+    print("{OPS[0](21)} {square(5)}")
+    print("{crc("123456789"):x}")
+    print(GREETING)
+    print("{WORDS.get("three")} {WORDS.get("five")}")
+    print("{FIRST} {SECOND}")
+}

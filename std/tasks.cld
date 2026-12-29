@@ -1,0 +1,365 @@
+// Many things at once on one thread, such as thousands of connections. Every task
+// has a small stack of its own. Whenever one has to wait for a connection, a
+// `Channel`, a `Shared` value or `sleep`, the others go on.
+import "std/io"
+
+// The state of the loop is reached through the thread's block (at 1192) while a
+// task runs, and is 0 there otherwise. Its parts: 0 the function that waits, 16 the
+// running task, 24 the stack of the loop, 32 and 40 the first and last task that can
+// go on, 48 how many tasks there are, 56 epoll, 64 how many free stacks, 72 the
+// first of them, 80 tasks with a time limit, 104 what other threads wake it with, 112
+// marks for the lists they changed something for, 120 the next loop, and from 128 on
+// 64 lists of tasks that wait for memory to change.
+// The state of a task is at the end of its stack, except on Windows, which makes
+// stacks itself and calls them fibers: 0 where its stack is, 8 the next
+// task in a list, 16 its time limit, 24 its place among those with one, 32 whether
+// it waited with success, 40 the connection, or the address, it waits for, 48 the
+// old number there, 56 whether it has ended, 64 its work, 88 for std/os.
+const __STACK: i64 = 262144
+
+/// Runs `first` as a task, and returns when it and all tasks started since have
+/// ended.
+fn run_tasks(first: fn()) {
+    if __in_task() { panic("`run_tasks` is already running, use `start`") }
+    let l = __alloc(640)
+    __memset(l, 0, 640)
+    __write::<fn(i64, i64, f64) -> bool>(l, fn(at: i64, events: i64, seconds: f64) -> bool { __pause_task(at, events, seconds) })
+    let epoll = __syscall(291, 0x80000)
+    if epoll < 0 { panic("cannot wait for connections: {__error(epoll)}") }
+    __store(l + 56, epoll)
+    __write::<[i64]>(l + 80, [])
+    if __threads() { __join_loops(l) }
+    // Every connection is an open file, and most systems allow 1024 at first
+    // though far more are possible.
+    let limit: [i64; 2] = [0; 2]
+    if __syscall(302, 0, 7, 0, __addr(limit)) == 0 && limit[0] != limit[1] {
+        // For programs started from here: some still count on numbers below 1024.
+        __store(__rt() + __AT_FILES, limit[0])
+        let most: [i64; 2] = [limit[1]; 2]
+        __syscall(302, 0, 7, __addr(most), 0)
+    }
+    // It is only borrowed, and stays there until all of this is over.
+    let at = __addr(first)
+    if __os() == 2 { __store(l + 24, __syscall(1003)) }
+    __new_task(l, fn() { __deref::<fn()>(at)() })
+    __run_loop(l)
+    if __threads() { __leave_loops(l) }
+    var p = __load::<i64>(l + 72)
+    while p != 0 {
+        let next = __load::<i64>(p + 8)
+        __free_stack(p)
+        p = next
+    }
+    if __os() == 2 { __syscall(1006, 0) }
+    __syscall(if __os() == 2 { 1007 } else { 3 }, epoll)
+    let times = __read::<[i64]>(l + 80)
+    let park = __read::<fn(i64, i64, f64) -> bool>(l)
+    __free(l, 640)
+}
+/// Lets other threads find this loop to wake it.
+fn __join_loops(l: i64) {
+    if __os() < 2 {
+        let bell = __syscall(290, 0, 0x80000)
+        if bell < 0 { panic("cannot wait for other threads: {__error(bell)}") }
+        __store(l + 104, bell)
+        // 1 << 31: told once for each time it rings, so nobody has to read it. No task
+        // comes along.
+        let event: [i64; 2] = [(1 | 1 << 31) & 0xFFFFFFFF, 0]
+        __syscall(233, __load::<i64>(l + 56), 1, bell, __addr(event))
+    }
+    __raw_lock(__rt() + __AT_LOOPS_LOCK)
+    __store(l + 120, __load::<i64>(__rt() + __AT_LOOPS))
+    __store(__rt() + __AT_LOOPS, l)
+    __raw_unlock(__rt() + __AT_LOOPS_LOCK)
+}
+fn __leave_loops(l: i64) {
+    __raw_lock(__rt() + __AT_LOOPS_LOCK)
+    var at = __rt() + __AT_LOOPS
+    while __load::<i64>(at) != l { at = __load::<i64>(at) + 120 }
+    __store(at, __load::<i64>(l + 120))
+    __raw_unlock(__rt() + __AT_LOOPS_LOCK)
+    if __os() < 2 { __syscall(3, __load::<i64>(l + 104)) }
+}
+/// Starts another task. It runs once this one waits for something.
+fn start(move work: fn()) {
+    if !__in_task() { panic("`start` only works inside of `run_tasks`") }
+    __new_task(__load::<i64>(__tls() + __AT_LOOP), work)
+}
+/// Starts a task with something it may change, such as a connection.
+fn start_with<T>(move thing: T, move work: fn(mut T)) {
+    let at = __alloc(16 + __size_of::<T>())
+    __write::<fn(mut T)>(at, work)
+    __write::<T>(at + 16, thing)
+    start(fn() { __run_with::<T>(at) })
+}
+fn __run_with<T>(at: i64) {
+    let work = __read::<fn(mut T)>(at)
+    var thing = __read::<T>(at + 16)
+    __free(at, 16 + __size_of::<T>())
+    work(mut thing)
+}
+/// Lets the other tasks go on for a moment. For long calculations.
+fn pause() {
+    if __in_task() { _ = __park(0, 0, 0.0) }
+}
+
+fn __new_task(l: i64, move work: fn()) {
+    var t = __load::<i64>(l + 72)
+    if t != 0 {
+        __store(l + 72, __load::<i64>(t + 8))
+        __store(l + 64, __load::<i64>(l + 64) - 1)
+    } else {
+        t = __new_stack()
+    }
+    __memset(t + 8, 0, 56)
+    __store(t + 24, -1)
+    __write::<fn()>(t + 64, work)
+    __store(l + 48, __load::<i64>(l + 48) + 1)
+    __make_ready(l, t)
+}
+/// A place for a task, ready to run `__task_body`.
+fn __new_stack() -> i64 {
+    let body = fn() { __task_body() }
+    let code = __load::<i64>(__addr(body))
+    if __os() == 2 {
+        let t = __alloc(128)
+        __store(t, __syscall(1005, code, __STACK))
+        if __load::<i64>(t) == 0 { panic("no memory for another task") }
+        return t
+    }
+    // Pages are only used once touched; 16384 means: do not reserve them.
+    let base = __syscall(9, 0, __STACK, 3, 34 + 16384, -1, 0)
+    if base < 0 && base > -4096 { panic("no memory for another task") }
+    // No big pages, which would use all of a stack at once.
+    __syscall(28, base, __STACK, 15)
+    // The lowest part stays forbidden, so that running out is always caught. New
+    // systems can do that without splitting the area; there is a limit on those.
+    if __syscall(28, base, 65536, 102) != 0 && __syscall(10, base, 65536, 0) != 0 { panic("no memory for another task") }
+    let t = base + __STACK - 128
+    __store(t, __first_stack(t, code))
+    t
+}
+fn __free_stack(t: i64) {
+    if __os() == 2 {
+        __syscall(1006, __load::<i64>(t))
+        __free(t, 128)
+    } else {
+        __syscall(11, t + 128 - __STACK, __STACK)
+    }
+}
+/// Goes on with the stack whose place is at `to`; `from` is where to keep that of
+/// this one.
+fn __go(from: i64, to: i64) {
+    if __os() == 2 { __syscall(1004, __load::<i64>(to)) } else { __switch(from, to) }
+}
+/// What a new stack must look like for `__switch` to go to `code`.
+fn __first_stack(top: i64, code: i64) -> i64 {
+    // ARM64 keeps 20 registers there, and the tenth is where to go on; x86-64 keeps 6,
+    // and that comes after them. Zeros mean that nothing called it.
+    let sp = if __arm() { top - 160 } else { top - 64 }
+    __memset(sp, 0, top - sp)
+    __store(if __arm() { sp + 72 } else { sp + 48 }, code)
+    sp
+}
+/// Does the work of one task after the other, as the stack is used again.
+fn __task_body() {
+    while true {
+        let l = __load::<i64>(__tls() + __AT_LOOP)
+        let t = __load::<i64>(l + 16)
+        let work = __read::<fn()>(t + 64)
+        work()
+        drop(work)
+        __store(__tls() + __AT_LOOP, 0)
+        __store(t + 56, 1)
+        __go(t, l + 24)
+    }
+}
+fn __make_ready(l: i64, t: i64) {
+    __store(t + 8, 0)
+    let last = __load::<i64>(l + 40)
+    if last == 0 { __store(l + 32, t) } else { __store(last + 8, t) }
+    __store(l + 40, t)
+}
+/// Runs in a task. `events` 0 waits for time only, 1 and 4 for a connection to
+/// read or write, -1 for the number at address `at` to be no longer `seconds`.
+/// False if the time was up. 0.0 is no limit, except for time itself.
+fn __pause_task(at: i64, events: i64, seconds: f64) -> bool {
+    let l = __load::<i64>(__tls() + __AT_LOOP)
+    let t = __load::<i64>(l + 16)
+    // From here on this is the loop's work, which must not wait for others itself.
+    __store(__tls() + __AT_LOOP, 0)
+    __store(t + 32, 0)
+    __store(t + 40, if events == 0 { -1 } else { at })
+    if events == -1 {
+        __store(t + 48, seconds as i64)
+        if !__wait_for_memory(l, t) {
+            __store(__tls() + __AT_LOOP, l)
+            return true
+        }
+    } else {
+        if events > 0 && !__watch(l, t, at, events) {
+            __store(__tls() + __AT_LOOP, l)
+            return true
+        }
+        if events == 0 && seconds <= 0.0 {
+            __make_ready(l, t)
+        } else if seconds > 0.0 {
+            __store(t + 16, __moment() + seconds)
+            push(mut __deref::<[i64]>(l + 80), t)
+            __move_up(mut __deref::<[i64]>(l + 80), len(__deref::<[i64]>(l + 80)) - 1)
+        }
+    }
+    __go(t, l + 24)
+    __load::<i64>(t + 32) == 1
+}
+/// Asks to be told once when something happens there. False if there is nothing
+/// to wait for, as with ordinary files.
+fn __watch(l: i64, t: i64, fd: i64, events: i64) -> bool {
+    let event: [i64; 2] = [0; 2]
+    let e = __addr(event)
+    // 1 << 30: only once. The task comes along at another place on x86-64.
+    __store(e, (events | 1 << 30) as i32)
+    __store(e + if __os() == 1 { 8 } else { 4 }, t)
+    var r = __syscall(233, __load::<i64>(l + 56), 3, fd, e)
+    if r == -2 { r = __syscall(233, __load::<i64>(l + 56), 1, fd, e) }
+    if r == -1 || r == -9 { return false }
+    if r < 0 { panic("cannot wait for another connection: {__error(r)}") }
+    true
+}
+fn __run_loop(l: i64) {
+    let tls = __tls()
+    let events: [i64; 512] = [0; 512]
+    let step = if __os() == 1 { 16 } else { 12 }
+    var ran = 0
+    while true {
+        // Those that can go on now; what becomes ready meanwhile waits for its turn.
+        var t = __load::<i64>(l + 32)
+        __store(l + 32, 0)
+        __store(l + 40, 0)
+        while t != 0 {
+            let next = __load::<i64>(t + 8)
+            __store(l + 16, t)
+            __store(tls + __AT_LOOP, l)
+            __go(l + 24, t)
+            if __load::<i64>(t + 56) == 1 { __end_task(l, t) }
+            t = next
+            ran += 1
+        }
+        if __load::<i64>(l + 48) == 0 { return }
+        __check_memory_waits(l)
+        // Asking the system takes longer than most turns, so not every time.
+        if __load::<i64>(l + 32) != 0 && ran < 64 { continue }
+        ran = 0
+        __check_times(l)
+        var ms = -1
+        if len(__deref::<[i64]>(l + 80)) > 0 {
+            let first = __deref::<[i64]>(l + 80)[0]
+            ms = max(((__load::<f64>(first + 16) - __moment()) * 1000.0) as i64 + 1, 0)
+        }
+        if __load::<i64>(l + 32) != 0 { ms = 0 }
+        if ms != 0 { flush() }
+        let n = __syscall(281, __load::<i64>(l + 56), __addr(events), 256, min(ms, 1 << 30), 0, 8)
+        for i in 0..n {
+            let t = __load::<i64>(__addr(events) + i * step + step - 8)
+            // Another thread rang; what for is in the marks.
+            if t == 0 { continue }
+            if __load::<i64>(t + 24) >= 0 { __remove_time(mut __deref::<[i64]>(l + 80), __load::<i64>(t + 24)) }
+            __store(t + 32, 1)
+            __make_ready(l, t)
+        }
+        __check_memory_waits(l)
+    }
+}
+fn __end_task(l: i64, t: i64) {
+    __store(l + 48, __load::<i64>(l + 48) - 1)
+    if __load::<i64>(l + 64) >= 1024 {
+        __free_stack(t)
+        return
+    }
+    __store(l + 64, __load::<i64>(l + 64) + 1)
+    __store(t + 8, __load::<i64>(l + 72))
+    __store(l + 72, t)
+}
+/// Puts a task on its list. False if the number has changed already: whoever did
+/// that may have looked for waiting tasks before this one was there.
+fn __wait_for_memory(l: i64, t: i64) -> bool {
+    let list = l + 128 + __list_for(__load::<i64>(t + 40)) * 8
+    __store(t + 8, __load::<i64>(list))
+    __atomic_swap(list, t)
+    __atomic_add(__rt() + __AT_WAITING_TASKS, 1)
+    if !__has_changed(t) { return true }
+    __atomic_swap(list, __load::<i64>(t + 8))
+    __atomic_add(__rt() + __AT_WAITING_TASKS, -1)
+    false
+}
+fn __has_changed(t: i64) -> bool { __atomic_load(__load::<i64>(t + 40)) & 0xFFFFFFFF != __load::<i64>(t + 48) }
+fn __check_memory_waits(l: i64) {
+    if __atomic_load(l + 112) == 0 { return }
+    let marks = __atomic_swap(l + 112, 0)
+    for i in 0..64 {
+        if marks & 1 << i == 0 { continue }
+        var t = __load::<i64>(l + 128 + i * 8)
+        // Those that go on waiting, in the same order.
+        var (first, last) = (0, 0)
+        while t != 0 {
+            let next = __load::<i64>(t + 8)
+            if __has_changed(t) {
+                __atomic_add(__rt() + __AT_WAITING_TASKS, -1)
+                __make_ready(l, t)
+            } else {
+                __store(t + 8, 0)
+                if last == 0 { first = t } else { __store(last + 8, t) }
+                last = t
+            }
+            t = next
+        }
+        __atomic_swap(l + 128 + i * 8, first)
+    }
+}
+fn __check_times(l: i64) {
+    if len(__deref::<[i64]>(l + 80)) == 0 { return }
+    let time = __moment()
+    while len(__deref::<[i64]>(l + 80)) > 0 {
+        let t = __deref::<[i64]>(l + 80)[0]
+        if __load::<f64>(t + 16) > time { return }
+        __remove_time(mut __deref::<[i64]>(l + 80), 0)
+        // It must hear nothing about this connection any more. Only Windows wants to
+        // know the task.
+        if __load::<i64>(t + 40) >= 0 { __syscall(233, __load::<i64>(l + 56), 2, __load::<i64>(t + 40), t) }
+        __make_ready(l, t)
+    }
+}
+
+// Tasks with a time limit are a heap: each comes before the two at twice its place.
+
+fn __put(mut xs: [i64], i: i64, t: i64) {
+    xs[i] = t
+    __store(t + 24, i)
+}
+fn __time_at(xs: [i64], i: i64) -> f64 { __load::<f64>(xs[i] + 16) }
+fn __move_up(mut xs: [i64], from: i64) {
+    let t = xs[from]
+    var i = from
+    while i > 0 && __time_at(xs, (i - 1) / 2) > __load::<f64>(t + 16) {
+        let above = xs[(i - 1) / 2]
+        __put(mut xs, i, above)
+        i = (i - 1) / 2
+    }
+    __put(mut xs, i, t)
+}
+fn __remove_time(mut xs: [i64], at: i64) {
+    __store(xs[at] + 24, -1)
+    let Some(t) = pop(mut xs) else { return }
+    if at == len(xs) { return }
+    var i = at
+    while 2 * i + 1 < len(xs) {
+        var next = 2 * i + 1
+        if next + 1 < len(xs) && __time_at(xs, next + 1) < __time_at(xs, next) { next += 1 }
+        if __time_at(xs, next) >= __load::<f64>(t + 16) { break }
+        let below = xs[next]
+        __put(mut xs, i, below)
+        i = next
+    }
+    __put(mut xs, i, t)
+    __move_up(mut xs, i)
+}

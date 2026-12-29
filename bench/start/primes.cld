@@ -1,0 +1,14 @@
+fn count(limit: i64) -> i64 {
+    var found = 0
+    for n in 2..limit {
+        var prime = true
+        var d = 2
+        while d * d <= n {
+            if n % d == 0 { prime = false; break }
+            d += 1
+        }
+        if prime { found += 1 }
+    }
+    return found
+}
+fn main() { print("{count(500000)}") }

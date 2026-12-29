@@ -1,0 +1,66 @@
+// Integer arithmetic wraps, and both build modes agree on every odd case.
+fn id<T>(x: T) -> T { x }
+fn main() {
+    let small = id(-9223372036854775808)
+    print("{small / id(-1)} {small % id(-1)} {small - 1}")
+    print("{id(7) / id(-2)} {id(7) % id(-2)} {id(-7) / 2} {id(-7) % 2} {id(-7) % 4}")
+    let b: u8 = 250
+    print("{b + id(10 as u8)} {b * 2} {!b} {b >> 1} {b << 1} {b / 7} {b % 7}")
+    let i: i8 = -128
+    print("{i - id(1 as i8)} {i >> 3} {i / id(-1 as i8)} {-i}")
+    let u: u64 = 18446744073709551615
+    print("{u} {u / 10} {u % 10} {u >> 60} {u as i64} {u as f64} {u as f32}")
+    let w: u32 = 4000000000
+    print("{w} {w as i32} {w as i64} {w + w} {w > 5} {w as f64} {w / id(3 as u32)}")
+    let h: i16 = 300
+    print("{h as u8} {h as i8} {(h * h) as i64} {-h as u16} {h >> 2}")
+    print("{1 << id(65)} {id(-8) >> id(1)} {id(-8) as u64 >> id(1)} {1 as i32 << id(33)}")
+    print("{id(1e30) as i64} {id(-1e30) as i64} {id(0.0 / 0.0) as i64} {id(300.7) as u8} {id(-5.5) as u8}")
+    print("{id(-129.9) as i8} {id(1e20) as u64} {id(1e19) as u64} {id(-1.0) as u64} {id(3e9) as i32} {id(3e9) as u32}")
+    let f: f32 = 16777217.0
+    print("{f} {id(2.9 as f32) as i32} {id(-2.9 as f32) as i64} {id(9223372036854775807) as f64} {id(16777217) as f32}")
+    print("{0xFF} {0b1011} {1_000_000} {'a'} {true} {!true} {true as i64}")
+    let nan = id(0.0) / id(0.0)
+    print("{nan == nan} {nan != nan} {nan < 1.0} {nan > 1.0} {nan <= 1.0} {!(nan < 1.0)}")
+    if nan == nan { print("bad") } else { print("not equal") }
+    if nan != nan { print("differs") } else { print("bad") }
+    if nan < 1.0 { print("bad") } else { print("not less") }
+    if nan >= 1.0 { print("bad") } else { print("not more") }
+    print("{min(3, 2)} {max(3, 2)} {clamp(9, 0, 5)} {abs(-4)} {abs(-2.5)} {abs(id(-0.0))}")
+    print("{sqrt(2.0)} {floor(-1.5)} {ceil(-1.5)} {trunc(-1.5)} {round(2.5)} {round(-2.5)} {round(0.49999999999999994)}")
+    var x = 10
+    x += 5
+    x -= 1
+    x *= 3
+    x /= 4
+    x %= 7
+    x <<= 4
+    x >>= 1
+    x |= 1
+    x ^= 3
+    x &= 0xFE
+    print(x)
+    let t: u32 = 7
+    print("{t & 4} {t | 8} {t ^ 2} {t / 4} {t % 4}")
+}
+//> -9223372036854775808 0 9223372036854775807
+//> -3 1 -3 -1 -3
+//> 4 244 5 125 244 35 5
+//> 127 -16 -128 -128
+//> 18446744073709551615 1844674407370955161 5 15 -1 1.8446744073709552e19 1.8446744e19
+//> 4000000000 -294967296 4000000000 3705032704 true 4000000000.0 1333333333
+//> 44 44 24464 65236 75
+//> 2 -4 9223372036854775804 2
+//> 9223372036854775807 -9223372036854775808 0 255 0
+//> -128 18446744073709551615 10000000000000000000 0 2147483647 3000000000
+//> 16777216.0 2 -2 9.223372036854776e18 16777216.0
+//> 255 11 1000000 97 true false 1
+//> false true false false false true
+//> not equal
+//> differs
+//> not less
+//> not more
+//> 2 3 5 4 2.5 0.0
+//> 1.4142135623730951 -2.0 -1.0 -1.0 3.0 -3.0 0.0
+//> 26
+//> 4 15 5 1 3

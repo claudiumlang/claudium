@@ -1,0 +1,101 @@
+//skip wasm windows
+import "std/files"
+import "std/io"
+import "std/process"
+
+fn ok<T>(move r: Result<T, str>) -> T {
+    match move r { Ok(v) => v, Err(e) => panic("{e}") }
+}
+fn paths() {
+    for p in ["/a/b.txt", "a/b/", "/", "x", "", "a.tar.gz", "/.bashrc", "/x", "//", "a//b"] {
+        write("[{folder_of(p)} {file_name(p)} {extension(p)}] ")
+    }
+    print("|")
+    //> [/a b.txt txt] [a b ] [/  ] [. x ] [.  ] [. a.tar.gz gz] [/ .bashrc ] [/ x ] [/  ] [a b ] |
+    print("{path_join("a", "b")} {path_join("a/", "b")} {path_join("a", "/b")} {path_join("", "b")}")
+    //> a/b a/b /b b
+}
+fn streams(dir: str) {
+    let p = path_join(dir, "s")
+    var w = ok(create_file(p))
+    var line = 0
+    while line < 30000 { _ = ok(write_text(mut w, "line {line}\n")); line += 1 }
+    _ = ok(write_text(mut w, "\r\n\nlast\rone"))
+    drop(w)
+    var r = ok(open_file(p))
+    line = 0
+    while line < 30000 {
+        assert(ok(next_line(mut r)) == Some("line {line}"))
+        line += 1
+    }
+    print("{next_line(mut r)} {next_line(mut r)} {next_line(mut r)} {next_line(mut r)} {read_some(mut r, 5)}")
+    //> Ok(Some("")) Ok(Some("")) Ok(Some("last\rone")) Ok(None) Ok("")
+    print("{move_to(mut r, 7)} {read_bytes(mut r, 6)} {next_line(mut r)} {read_some(mut r, 3)} {len(ok(read_rest(mut r)))} {read_bytes(mut r, 9)}")
+    //> Ok(7) Ok("line 1") Ok(Some("")) Ok("lin") 318884 Ok("")
+    var more = ok(extend_file(p))
+    _ = ok(write_text(mut more, "!"))
+    print("{ok(file_info(p)).size} {move_to(mut r, -1)} {read_bytes(mut r, -4)} {ends(ok(read_file(p)))}")
+    //> 318902 Err("the name or value is not valid") Ok("") true
+}
+fn ends(s: str) -> bool { s[len(s) - 1] == '!' }
+fn folders(dir: str) {
+    let deep = path_join(dir, "a/b/c")
+    print("{make_folders(deep)} {make_folders(deep)} {make_folder(deep)} {make_folder("{dir}/x/y")}")
+    //> Ok(true) Ok(false) Ok(false) Err("no such file or folder")
+    for name in ["2.txt", "a/1.txt", "a/b/c/3.txt", ".hidden"] { _ = ok(write_file("{dir}/{name}", name)) }
+    _ = ok(run("ln", ["-s", "..", "{dir}/a/up"]))
+    _ = ok(run("ln", ["-s", "nowhere", "{dir}/broken"]))
+    print(ok(list_folder(dir)))
+    //> [".hidden", "2.txt", "a", "broken", "s"]
+    for p in ok(walk(dir)) { write("{p[len(dir)..]} ") }
+    print("|")
+    //> /.hidden /2.txt /a/1.txt /a/b/c/3.txt /a/up /broken /s |
+    let i = ok(file_info("{dir}/a/up"))
+    print("{i.folder} {i.link} {is_folder("{dir}/a")} {is_folder("{dir}/s")} {file_info("{dir}/broken") is Err(_)}")
+    //> true true true false true
+    _ = ok(run("chmod", ["750", "{dir}/2.txt"]))
+    print("{copy_file("{dir}/2.txt", "{dir}/copy")} {ok(file_info("{dir}/copy")).mode == 488} {copy_file("{dir}/2.txt", "{dir}/a/up/2.txt")} {read_file("{dir}/2.txt")}")
+    //> Ok(5) true Err("both paths are the same file") Ok("2.txt")
+    print("{copy_file("{dir}/a", "{dir}/z")} {rename_file("{dir}/copy", "{dir}/new")} {file_exists("{dir}/copy")} {read_file("{dir}/new")}")
+    //> Err("it is a folder") Ok(true) false Ok("2.txt")
+    print("{remove_folder("{dir}/a")} {remove_file("{dir}/none")} {remove_file("{dir}/a")} {list_folder("{dir}/s")}")
+    //> Err("the folder is not empty") Err("no such file or folder") Err("it is a folder") Err("part of the path is not a folder")
+    // A zero byte must not cut a path short.
+    print("{read_file("{dir}/s\0.txt")} {remove_file("{dir}/s\0")} {rename_file("{dir}/s", "{dir}/q\0")} {file_exists("{dir}/s\0")} {is_folder("{dir}\0")}")
+    //> Err("the name or value is not valid") Err("the name or value is not valid") Err("the name or value is not valid") false false
+}
+fn programs() {
+    print(run("echo", ["a  b", "$HOME", "*"]))
+    //> Ok(Output { code: 0, out: "a  b $HOME *\n", err: "" })
+    print(run("sh", ["-c", "echo out; echo err >&2; exit 3"]))
+    //> Ok(Output { code: 3, out: "out\n", err: "err\n" })
+    print("{run("sh", ["-c", "kill -9 $$"])} {run("no-such-program", [])} {run("/", [])} {run("", [])}")
+    //> Ok(Output { code: -9, out: "", err: "" }) Err("there is no program called no-such-program") Err("/: permission denied") Err("there is no program called ")
+    print("{run("echo", ["a\0b"])} {run("cat", [])} {run_with("tr", ["a-z", "A-Z"], "loud")}")
+    //> Err("an argument has a zero byte in it") Ok(Output { code: 0, out: "", err: "" }) Ok(Output { code: 0, out: "LOUD", err: "" })
+    // Much more than fits in a pipe, both ways, and input nobody reads.
+    var big = ""
+    for i in 0..60000 { push_str(mut big, "{i},") }
+    let r = ok(run_with("cat", [], big))
+    print("{r.out == big} {run_with("true", [], big)}")
+    //> true Ok(Output { code: 0, out: "", err: "" })
+    print("before")
+    print(run_here("sh", ["-c", "echo inside; exit 2"]))
+    //> before
+    //> inside
+    //> Ok(2)
+    print("{env_var("NO_SUCH_THING")} {env_var("PATH") is Some(_)} {len(env_vars()) > 0}")
+    //> None true true
+    for _ in 0..300 { assert(ok(run("true", [])).code == 0) }
+}
+fn main() {
+    let dir = ok(temp_folder())
+    assert(ok(file_info(dir)).mode == 448)
+    paths()
+    streams(dir)
+    folders(dir)
+    programs()
+    _ = ok(run("rm", ["-r", "{dir}"]))
+    print("{file_exists(dir)} {current_folder() is Ok(_)}")
+    //> false true
+}

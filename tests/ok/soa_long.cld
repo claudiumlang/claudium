@@ -1,0 +1,30 @@
+// Long `soa` lists, which leave a gap between their columns.
+struct P { a: i64, b: u8, c: f32, d: bool, e: i16 }
+fn item(i: i64) -> P { P { a: i * 7, b: (i & 255) as u8, c: i as f32, d: i % 3 == 0, e: (i % 1000) as i16 } }
+fn wrong(ps: soa [P]) -> i64 {
+    var n = 0
+    for i in 0..len(ps) {
+        let (p, q) = (ps[i], item(i))
+        if p.a != q.a || p.b != q.b || p.c != q.c || p.d != q.d || p.e != q.e { n += 1 }
+    }
+    n
+}
+fn main() {
+    var ps: soa [P] = []
+    for i in 0..70000 {
+        push(mut ps, item(i))
+        // Right after each time that the list grew, and where it is short.
+        if i < 40 || i & (i - 1) < 60 && i > 1000 { assert(wrong(ps) == 0) }
+    }
+    print("{len(ps)} {wrong(ps)}")
+    //> 70000 0
+    let more = copy(ps)
+    truncate(mut ps, 1020)
+    reserve(mut ps, 5000)
+    print("{len(ps)} {wrong(ps)} {wrong(more)}")
+    //> 1020 0 0
+    while len(ps) > 0 { _ = pop(mut ps) }
+    for p in more { push(mut ps, p) }
+    print("{len(ps)} {wrong(ps)}")
+    //> 70000 0
+}

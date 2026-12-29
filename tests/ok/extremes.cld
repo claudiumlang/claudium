@@ -1,0 +1,81 @@
+//> 0 differences
+//> -0.0 0.0 0.0 -0.0
+//> nan 1.0 nan 1.0
+//> 3.0 -2.0 7
+//> inf -inf
+// Loops that keep the smallest or largest float. Release builds run them in vectors, which
+// must not show: NaN and the sign of zeros come out as if one by one.
+fn smallest<T: Float>(xs: [T], start: T) -> T {
+    var a = start
+    for x in xs { a = min(a, x) }
+    a
+}
+fn largest<T: Float>(xs: [T], start: T) -> T {
+    var a = start
+    for i in 0..len(xs) { a = max(a, xs[i]) }
+    a
+}
+/// The variable second: a NaN stays only until the next number, and the last zero wins.
+fn turned<T: Float>(xs: [T], start: T) -> (T, T) {
+    var (a, b) = (start, start)
+    for x in xs {
+        a = min(x, a)
+        b = max(x, b)
+    }
+    (a, b)
+}
+/// More at once, and a number that is computed.
+fn spread(xs: [f64], from: f64) -> (f64, f64, i64) {
+    var (low, high, n) = (1.0 / 0.0, -1.0 / 0.0, 0)
+    for x in xs {
+        low = min(low, abs(x - from) * 2.0)
+        high = max(high, x - from)
+        n += 1
+    }
+    (low, high, n)
+}
+/// Step by step, with text in between that no compiler sees through.
+fn slow<T: Float>(xs: [T], start: T, keep: fn(T, T) -> T) -> T {
+    var a = start
+    var steps = ""
+    for x in xs {
+        a = keep(a, x)
+        steps += "."
+    }
+    if len(steps) == len(xs) { a } else { start }
+}
+fn main() {
+    var seed: u64 = 88172645463325252
+    var bad = 0
+    let odd = [0.0, -0.0, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0]
+    for round in 0..3000 {
+        var xs: [f64] = []
+        var ys: [f32] = []
+        for i in 0..round % 61 {
+            seed ^= seed << 13
+            seed ^= seed >> 7
+            seed ^= seed << 17
+            let k = (seed >> 40) as i64
+            // Rounds without anything odd, with zeros only, and with all of it.
+            let x = if k % 7 == 0 && round % 3 > 0 { odd[k / 7 % (if round % 3 == 1 { 2 } else { 5 })] } else { (k % 1000) as f64 * (if round % 2 == 0 { 0.5 } else { -0.5 }) }
+            push(mut xs, x)
+            push(mut ys, x as f32)
+        }
+        for start in [1.0e9, 0.0, -0.0, -3.5, 0.0 / 0.0] {
+            let (a, b) = turned(xs, start)
+            let (c, d) = turned(ys, start as f32)
+            let fast = "{smallest(xs, start)} {largest(xs, start)} {a} {b} {smallest(ys, start as f32)} {largest(ys, start as f32)} {c} {d}"
+            let right = "{slow(xs, start, fn(p, q) { min(p, q) })} {slow(xs, start, fn(p, q) { max(p, q) })} {slow(xs, start, fn(p, q) { min(q, p) })} {slow(xs, start, fn(p, q) { max(q, p) })} {slow(ys, start as f32, fn(p, q) { min(p, q) })} {slow(ys, start as f32, fn(p, q) { max(p, q) })} {slow(ys, start as f32, fn(p, q) { min(q, p) })} {slow(ys, start as f32, fn(p, q) { max(q, p) })}"
+            if fast != right { bad += 1 }
+        }
+    }
+    print("{bad} differences")
+    let zeros = [5.0, -0.0, 0.0, 4.0, 5.0, 6.0, 7.0, 8.0, 0.0]
+    print("{smallest(zeros, 1.0)} {smallest(zeros, 0.0)} {turned(zeros, 1.0).0} {largest([-0.0, 0.0], -1.0)}")
+    let nans = [2.0, 0.0 / 0.0, 1.0, 3.0]
+    print("{smallest(nans, 0.0 / 0.0)} {smallest(nans, 9.0)} {turned([1.0, 0.0 / 0.0], 5.0).0} {turned(nans, 0.0 / 0.0).0}")
+    let (low, high, n) = spread([4.0, 1.0, 2.0, 5.5, -9.0, 0.5, 3.0], 2.5)
+    print("{low * 3.0} {high - 5.0} {n}")
+    let none: [f64] = []
+    print("{smallest(none, 1.0 / 0.0)} {largest(none, -1.0 / 0.0)}")
+}

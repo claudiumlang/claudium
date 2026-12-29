@@ -1,0 +1,88 @@
+//error 7:6 `keys` cannot be changed here: only the library knows how the parts of a Map
+import "std/map"
+import "std/set"
+import "std/thread"
+fn main() {
+    var m: Map<i64, i64> = new_map()
+    var s = set_of([1])
+    m.keys = []
+}
+//error 7:6 `marks` cannot be changed here
+import "std/map"
+import "std/set"
+import "std/thread"
+fn main() {
+    var m: Map<i64, i64> = new_map()
+    var s = set_of([1])
+    m.marks[0] = 7
+}
+//error 7:18 `keys` cannot
+import "std/map"
+import "std/set"
+import "std/thread"
+fn main() {
+    var m: Map<i64, i64> = new_map()
+    var s = set_of([1])
+    _ = pop(mut m.keys)
+}
+//error 7:6 `vals` cannot be changed here
+import "std/map"
+import "std/set"
+import "std/thread"
+fn main() {
+    var m: Map<i64, i64> = new_map()
+    var s = set_of([1])
+    m.vals = []
+}
+//error 7:6 `items` cannot be changed here: only the library knows how the parts of a Set
+import "std/map"
+import "std/set"
+import "std/thread"
+fn main() {
+    var m: Map<i64, i64> = new_map()
+    var s = set_of([1])
+    s.items[0] = 3
+}
+//error 7:19 `keys` cannot
+import "std/map"
+import "std/set"
+import "std/thread"
+fn main() {
+    var m: Map<i64, i64> = new_map()
+    var s = set_of([1])
+    for mut k in m.keys { k = 1 }
+}
+//error 7:13 a Set cannot be put together here
+import "std/map"
+import "std/set"
+import "std/thread"
+fn main() {
+    var m: Map<i64, i64> = new_map()
+    var s = set_of([1])
+    let q = Set { items: [1], marks: [], slots: [], shift: 0, seed: 0 }
+}
+//error 3:16 it needs the running system
+import "std/io"
+fn f() -> i64 { len(args()) }
+const A: i64 = f()
+fn main() { print(A) }
+//error 2:16 it uses memory that is not its own
+fn f() -> i64 { unsafe { let p = allocate(8); copy_bytes(p, p, -1) }; 1 }
+const A: i64 = f()
+fn main() { print(A) }
+//error 2:18 cannot hold addresses
+fn f() -> [ptr] { unsafe { [allocate(8)] } }
+const A: [ptr] = f()
+fn main() { print(len(A)) }
+//error 1:27 endless versions of itself
+struct A<T> { x: T, more: [A<[T]>] }
+fn main() { print(A { x: 1, more: [] }.x) }
+//error 1:18 division by zero
+fn f(x: [i64; 10 / 0]) {}
+fn main() {}
+//error 4:6 `at` cannot be changed here
+import "std/io"
+fn main() {
+    var s = unwrap(open_file("a"))
+    s.at = 90000000000
+}

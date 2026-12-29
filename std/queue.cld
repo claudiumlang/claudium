@@ -1,0 +1,157 @@
+// Queues: first in, first out, or by importance.
+
+/// A row of items to add to and take from at both ends. They sit in a ring:
+/// item k is at (head + k) % the ring's length. That is `row` for what needs no freeing, whose
+/// free places hold some old item, and otherwise `ring`. The other one stays empty.
+struct Queue<T> { ring: [Option<T>], row: [T], head: i64, count: i64 }
+
+fn new_queue<T>() -> Queue<T> {
+    Queue { ring: [], row: [], head: 0, count: 0 }
+}
+fn __places<T>(q: Queue<T>) -> i64 { if __plain::<T>() { len(q.row) } else { len(q.ring) } }
+fn __ring_at<T>(q: Queue<T>, k: i64) -> i64 {
+    // The length is a power of two. Whatever a program writes into the fields, this is a
+    // place in the ring unless the ring is empty.
+    (q.head + k) & (__places(q) - 1)
+}
+/// The same items in the same order.
+fn ==<T: Equal>(a: Queue<T>, b: Queue<T>) -> bool {
+    if a.count != b.count { return false }
+    for k in 0..a.count {
+        let (i, j) = (__ring_at(a, k), __ring_at(b, k))
+        if __plain::<T>() {
+            if a.row[i] != b.row[j] { return false }
+        } else if a.ring[i] != b.ring[j] { return false }
+    }
+    true
+}
+fn __show_Queue<T>(mut to: str, q: Queue<T>) {
+    push_str(mut to, "[")
+    for k in 0..q.count {
+        if k > 0 { push_str(mut to, ", ") }
+        let at = __ring_at(q, k)
+        if __plain::<T>() { __show(mut to, q.row[at]) } else if q.ring[at] is Some(item) { __show(mut to, item) }
+    }
+    push_str(mut to, "]")
+}
+// As u64, one comparison also finds counts that cannot be, so an empty ring is never used.
+fn __full<T>(q: Queue<T>) -> bool { q.count as u64 >= __places(q) as u64 }
+fn __none<T>(q: Queue<T>) -> bool { (q.count - 1) as u64 >= __places(q) as u64 }
+fn __put_at<T>(mut q: Queue<T>, at: i64, move item: T) {
+    if __plain::<T>() { __init(mut q.row, at, item) } else { __init(mut q.ring, at, Some(item)) }
+}
+fn __take_at<T>(mut q: Queue<T>, at: i64) -> Option<T> {
+    if __plain::<T>() { return Some(__take(mut q.row, at)) }
+    let item = __take(mut q.ring, at)
+    __init(mut q.ring, at, None)
+    item
+}
+/// Room for more. `item` is what the free places of `row` get, so that no place there ever
+/// holds what is not a T.
+fn __widen<T>(mut q: Queue<T>, item: T) {
+    let n = __places(q)
+    let room = max(n * 2, 8)
+    if __plain::<T>() {
+        var row = list(room, copy(item))
+        for k in 0..n { __init(mut row, k, copy(__at(q.row, __ring_at(q, k)))) }
+        q.row = row
+    } else {
+        var ring: [Option<T>] = []
+        reserve(mut ring, room)
+        for k in 0..n {
+            let at = __ring_at(q, k)
+            push(mut ring, replace(mut q.ring[at], None))
+        }
+        while len(ring) < room { push(mut ring, None) }
+        q.ring = ring
+    }
+    q.head = 0
+}
+/// Adds at the end.
+fn enqueue<T>(mut q: Queue<T>, move item: T) {
+    if __full(q) { __widen(mut q, item) }
+    let at = __ring_at(q, q.count)
+    __put_at(mut q, at, item)
+    q.count += 1
+}
+/// Adds at the front.
+fn enqueue_first<T>(mut q: Queue<T>, move item: T) {
+    if __full(q) { __widen(mut q, item) }
+    let at = __ring_at(q, -1)
+    q.head = at
+    __put_at(mut q, at, item)
+    q.count += 1
+}
+/// Takes the first item.
+fn dequeue<T>(mut q: Queue<T>) -> Option<T> {
+    if __none(q) { return None }
+    let at = __ring_at(q, 0)
+    // May be the end of the ring; the next use brings it back to the start.
+    q.head = at + 1
+    q.count -= 1
+    __take_at(mut q, at)
+}
+/// Takes the last item.
+fn dequeue_last<T>(mut q: Queue<T>) -> Option<T> {
+    if __none(q) { return None }
+    q.count -= 1
+    let at = __ring_at(q, q.count)
+    __take_at(mut q, at)
+}
+/// A copy of item k, counted from the front.
+fn peek_at<T>(q: Queue<T>, k: i64) -> Option<T> {
+    if k < 0 || k >= q.count { return None }
+    let at = __ring_at(q, k)
+    if __plain::<T>() { Some(copy(q.row[at])) } else { copy(q.ring[at]) }
+}
+
+/// Always gives the item that goes before all others. `items[0]` is the next one.
+struct Heap<T> { items: [T], first: fn(T, T) -> bool }
+
+/// `first(a, b)` says whether `a` goes before `b`.
+fn new_heap<T>(move first: fn(T, T) -> bool) -> Heap<T> {
+    Heap { items: [], first: first }
+}
+fn heap_push<T>(mut h: Heap<T>, move item: T) {
+    push(mut h.items, item)
+    __rise(mut h, len(h.items) - 1)
+}
+/// Moves the item at i up to where it belongs.
+fn __rise<T>(mut h: Heap<T>, i: i64) {
+    var i = i
+    // What goes before it moves down, without putting it there each time.
+    let item = __take(mut h.items, i)
+    while i > 0 {
+        let up = (i - 1) >> 1
+        if !(h.first)(item, __at(h.items, up)) { break }
+        __init(mut h.items, i, __take(mut h.items, up))
+        i = up
+    }
+    __init(mut h.items, i, item)
+}
+fn heap_pop<T>(mut h: Heap<T>) -> Option<T> {
+    let n = len(h.items) - 1
+    if n < 0 { return None }
+    let item = __take(mut h.items, n)
+    __set_len(h.items, n)
+    if n == 0 { return Some(item) }
+    let top = __take(mut h.items, 0)
+    // The last item takes the place of the first and mostly goes back to the bottom. So the
+    // better one of each pair moves up without a look at that item, which then rises.
+    var i = 0
+    while 2 * i + 2 < n {
+        let k = 2 * i + 1
+        // One of those that are three steps further down.
+        if __optimized() { __prefetch(__ptr(h.items) + (8 * i + 10) * __size(h.items)) }
+        let next = k + (h.first)(__at(h.items, k + 1), __at(h.items, k)) as i64
+        __init(mut h.items, i, __take(mut h.items, next))
+        i = next
+    }
+    if 2 * i + 1 < n {
+        __init(mut h.items, i, __take(mut h.items, 2 * i + 1))
+        i = 2 * i + 1
+    }
+    __init(mut h.items, i, item)
+    __rise(mut h, i)
+    Some(top)
+}

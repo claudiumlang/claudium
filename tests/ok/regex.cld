@@ -1,0 +1,122 @@
+//> ok
+// Compared with Python on 62,000 random patterns when it was written; this is what stays.
+import "std/regex"
+import "std/text"
+import "std/random"
+import "std/time"
+
+// Ready when the program starts.
+const NUMBER: Regex = unwrap(regex("\\d+"))
+
+fn check(ok: bool, what: str) { if !ok { panic(what) } }
+/// All matches with their groups, as short text.
+fn show(pattern: str, s: str) -> str {
+    match regex(pattern) {
+        Err(e) => "! {e}"
+        Ok(r) => {
+            var out: [str] = []
+            for m in all_matches(r, s) {
+                var one = "{m.start}"
+                for g in m.groups { push_str(mut one, match g { Some(t) => ",{t}", None => ",-" }) }
+                push(mut out, one)
+            }
+            check(is_match(r, s) == (len(out) > 0), "is_match {pattern}")
+            join(out, " ")
+        }
+    }
+}
+fn same(pattern: str, s: str, want: str) {
+    let got = show(pattern, s)
+    check(got == want, "{pattern} in {s}: {got}, not {want}")
+}
+fn main() {
+    same("a(b*)c", "xabbc ac", "1,abbc,bb 6,ac,")
+    same("(a|ab)(c|bcd)", "abcd", "0,abcd,a,bcd")
+    same("(a)|(b)", "ba", "0,b,-,b 1,a,a,-")
+    same("x*", "abxd", "0, 1, 2,x 4,")
+    same("a+?", "aaa", "0,a 1,a 2,a")
+    same("<.+?>|<.+>", "<a><b>", "0,<a> 3,<b>")
+    same("[0-9]\{2,3}", "1 12 12345", "2,12 5,123 8,45")
+    same("(\\w+)@(\\w+)\\.com", "me@example.com, you@test.com", "0,me@example.com,me,example 16,you@test.com,you,test")
+    same("^a|b$", "ab\nab", "0,a 4,b")
+    same("(?m)^a|b$", "ab\nab", "0,a 1,b 3,a 4,b")
+    same("\\bcat\\b", "cat concat cat", "0,cat 11,cat")
+    same("(?i)STRASSE [^x]", "Strasse X Strasse y", "10,Strasse y")
+    same(".", "é\n€", "0,é 3,€")
+    same("(?s).\{3}", "é\n€", "0,é\n€")
+    same("[α-ω]+", "abc λόγος", "4,λ 8,γος")
+    same("[]a^-]+", "x]^-a", "1,]^-a")
+    same("(a*)*|b", "ab", "0,a,a 2,,")
+    // As in Rust: an empty round counts, and ends the repeating.
+    same("(|a)*", "aaa", "0,, 1,, 2,, 3,,")
+    same("(?:)", "é", "0, 2,")
+    // Wrong bytes are characters of their own.
+    same("a.b", "a\xFFb", "0,a\xFFb")
+
+    for bad in ["(", ")", "a)", "[a", "[", "[^", "*", "a**", "a+*", "a\{", "a\{,2}", "a\{2", "a\{3,2}", "a\{1001}", "\\", "\\1", "\\p", "[\\", "[z-a]", "[\\d-z]", "(?=a)", "(?<n>a)", "(?", "\xFF"] {
+        check(regex(bad) is Err(_), "accepted {bad}")
+    }
+    // Neither these patterns nor these texts may take long or much.
+    check(regex("((a\{1000})\{1000})\{1000}") is Err(_) && regex(repeat("(", 100000)) is Err(_), "too big")
+    check(regex(repeat("a|", 100000)) is Err(_) && regex("(?:(?:\{9}") is Err(_), "too big again")
+    let many = repeat("a", 5000)
+    check(!is_match(unwrap(regex("(a*)*b")), many) && !is_match(unwrap(regex("(a|aa)+$")), "{many}b"), "slow ones")
+    let deep = "{repeat("(", 50)}a{repeat(")", 50)}"
+    check(len(unwrap(find_match(unwrap(regex(deep)), "a", 0)).groups) == 51, "deep")
+
+    let r = unwrap(regex("(\\d+)-(\\d+)"))
+    check(replace_matches(r, "1-2, 30-4.", fn(m) { "{group(m, 2)}-{group(m, 1)}" }) == "2-1, 4-30.", "replace")
+    let m = unwrap(find_match(r, "1-2 3-4", 1))
+    check(m.start == 4 && m.end == 7 && find_match(r, "1-2", 3) is None, "find")
+
+    check(is_match(NUMBER, "a1") && len(all_matches(copy(NUMBER), "1 22 333")) == 3, "constant")
+    // A wrong byte is this character, but has other bytes.
+    same("�", "a\xFFb�", "1,\xFF 3,�")
+    same("[^@]+@é", "é\xC3@é", "0,é\xC3@é")
+    // Longer than what is looked at in one go, at every distance.
+    for n in 0..100 {
+        let (dots, tail) = (repeat(".", n), repeat("é", n % 7))
+        same("[a-c]*xyz\\d", "{dots}abxyz abcxyz7{tail}", "{n + 6},abcxyz7")
+        same("one|two|ten", "{dots}tw{dots}ten{tail}", "{2 * n + 2},ten")
+        same("(?i)two", "{dots}t{dots}tWo{tail}", "{2 * n + 1},tWo")
+        same("\\d+", "{dots}12{tail}", "{n},12")
+        same("жук", "{tail}{dots}ж{tail}жук", "{len(tail) * 2 + n + 2},жук")
+    }
+    // Saying the same twice changes nothing but the way it is found. The last ones have more
+    // states than are kept.
+    var dice = rng(1)
+    for p in ["ab+c", "(a)?b@(\\w+)", "[a-c]+ ", "\\bab|c\\b", "(?:a|é).b", "((a|b)*)c", "(?:[ab]*a[a-c]\{7})(b| )", "(a|b|[bc]\{3,9})\{4,12}@"] {
+        for size in [30, 300, 40000] {
+            var s = ""
+            let parts = ["a", "b", "c", "a", "b", " ", "@", "é", "\xE2"]
+            for _ in 0..size { push_str(mut s, parts[below(mut dice, if size == 300 { 9 } else { 6 })]) }
+            let (one, two) = (all_matches(unwrap(regex(p)), s), all_matches(unwrap(regex("(?:{p}|{p})")), s))
+            check(len(one) == len(two), "twice {p}")
+            for i, m in one {
+                check(m.start == two[i].start && m.end == two[i].end, "place {p}")
+                for k in 1..len(m.groups) { check(m.groups[k] == two[i].groups[k], "group {p}") }
+            }
+        }
+    }
+    // Searches that look at most of the rest of the text each time, and find little.
+    for p in ["a[^b]*b|a", "\\ba[^b]*b|\\w", "(a)([^b]*b)?", "é[^b]*b|é|a"] {
+        let r = unwrap(regex(p))
+        for unit in ["a", "a ", "éa"] {
+            for tail in ["", "b", "bab"] {
+                let s = "{repeat(unit, 1500)}{tail}"
+                var (at, n) = (0, 0)
+                let all = all_matches(r, s)
+                while find_match(r, s, at) is Some(m) {
+                    check(n < len(all) && all[n].start == m.start && all[n].end == m.end && all[n].groups == m.groups, "long {p} {unit} {tail}")
+                    at = m.end
+                    n += 1
+                }
+                check(n == len(all), "count {p} {unit} {tail}")
+            }
+        }
+    }
+    let start = now()
+    check(len(all_matches(unwrap(regex("a[^b]*b|a")), repeat("a", 300000))) == 300000, "count")
+    check(now() - start < 20.0, "time")
+    print("ok")
+}

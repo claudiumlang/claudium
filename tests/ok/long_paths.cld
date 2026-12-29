@@ -1,0 +1,27 @@
+//> true Ok(true)
+//> Ok(5) Ok(1) Ok("hello!") 6
+//> Ok(["file.txt"]) Ok(6) Ok(true) 2
+//> Ok(true) Ok(true) true
+//> true
+// Windows takes paths from 260 characters on only if they are written in a special way.
+import "std/files"
+import "std/io"
+import "std/text"
+fn main() {
+    let top = unwrap(temp_folder())
+    let deep = "{top}/{repeat("ä234567890/", 40)}end"
+    print("{len(deep) > 440} {make_folders(deep)}")
+    let file = "{deep}/../end/./file.txt"
+    print("{write_file(file, "hello")} {append_file(file, "!")} {read_file(file)} {unwrap(file_info(file)).size}")
+    print("{list_folder(deep)} {copy_file(file, "{deep}/b")} {rename_file("{deep}/b", "{deep}/c")} {len(unwrap(walk(top)))}")
+    print("{remove_file(file)} {remove_file("{deep}/c")} {read_file(file) is Err(_)}")
+    var at = copy(deep)
+    while len(at) > len(top) {
+        if remove_folder(at) is Err(e) { print(e) }
+        var k = len(at) - 1
+        while at[k] != '/' { k -= 1 }
+        at = copy(at[..k])
+    }
+    print(is_folder(top))
+    _ = remove_folder(top)
+}

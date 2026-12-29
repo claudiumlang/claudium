@@ -1,0 +1,29 @@
+import "std/thread"
+struct Summary { mean: f64, low: f64, high: f64, spread: [f32; 2] }
+enum Kind { Flat, Rising }
+export fn add(a: i32, b: i32) -> i32 { a + b }
+export fn summarize(xs: [f64], mut out: Summary) -> bool {
+    if len(xs) == 0 { return false }
+    out.low = xs[0]
+    out.high = xs[0]
+    out.mean = sum(xs) / len(xs) as f64
+    for x in xs { out.low = min(out.low, x); out.high = max(out.high, x) }
+    out.spread[1] = (out.high - out.low) as f32
+    true
+}
+export fn width(s: Summary) -> f64 { s.high - s.low }
+export fn greet(name: str, times: i64) -> str {
+    var s = "hello"
+    for _ in 0..times { s += " {name}" }
+    s
+}
+export fn kind_of(xs: [i64]) -> Kind { if len(xs) > 1 && xs[1] > xs[0] { Rising } else { Flat } }
+export fn shout(s: str) { print("claudium says {s}") }
+export fn squares(n: i64) -> i64 {
+    var xs: [i64] = []
+    for i in 0..n { push(mut xs, i) }
+    let ys = par_map(xs, fn(x) { x * x })
+    sum(ys)
+}
+fn unused() {}
+export fn boom(i: i64) -> i64 { [1, 2, 3][i] }

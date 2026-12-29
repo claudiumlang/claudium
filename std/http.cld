@@ -1,0 +1,788 @@
+// HTTP/1.1, as a client and as a server, over any `Stream`. "std/https" adds encryption.
+//
+// What comes in is read strictly: anything that two programs could understand in two
+// ways, such as two lengths, is refused, because that is how requests are smuggled past
+// a program in front. All sizes have a limit.
+import "std/gzip"
+import "std/io"
+import "std/net"
+import "std/text"
+
+/// The path and what follows the `?` are as they were sent; see `unescape_url`.
+struct Request { method: str, path: str, query: str, headers: [(str, str)], body: str }
+struct Response { status: i64, headers: [(str, str)], body: str }
+/// A request and its answer while they come and go, so that bodies need not be in memory
+/// whole: `read_piece` and `write_piece` do that, and `body` stays empty in both parts.
+/// The rest is only for the functions here.
+struct Exchange { request: Request, response: Response, stream: Stream, coming: __Coming, going: i64, owed: i64, new: bool, last: bool, wrong: i64, zip: [Zipper], unzip: [Unzipper] }
+/// A body that is being read, and how: see below. `left` is what is missing of it or of
+/// this chunk, or -1 right after a chunk. `asks` if the other side waits for our word.
+struct __Coming { how: i64, left: i64, extra: i64, asks: bool }
+
+// The ways a body can come or go.
+const __NOTHING: i64 = 0
+const __LENGTH: i64 = 1
+const __CHUNKS: i64 = 2
+const __UNTIL_END: i64 = 3
+/// Only going: the head is not sent yet, or it says all, as for HEAD.
+const __NOT_YET: i64 = 4
+const __HEAD_ONLY: i64 = 5
+
+const __MOST_HEAD: i64 = 65536
+/// For answers; for requests a server says what it takes.
+const __MOST_ANSWER: i64 = 1073741824
+
+/// The value of a header; capital letters make no difference. None if it is not there.
+fn header(headers: [(str, str)], name: str) -> Option<str> {
+    for h in headers { if __same_word(h.0, name) { return Some(copy(h.1)) } }
+    None
+}
+/// The cookie of this name in a request.
+fn cookie(headers: [(str, str)], name: str) -> Option<str> {
+    for h in headers {
+        if !__same_word(h.0, "Cookie") { continue }
+        for one in split(h.1, ";") {
+            let c = trim(one)
+            if starts_with(c, name) && len(c) > len(name) && c[len(name)] == '=' { return Some(copy(c[len(name) + 1..])) }
+        }
+    }
+    None
+}
+/// An answer with one header, `Content-Type`.
+fn response(status: i64, kind: str, body: str) -> Response {
+    Response { status: status, headers: [("Content-Type", copy(kind))], body: copy(body) }
+}
+fn __same_word(a: str, b: str) -> bool {
+    if len(a) != len(b) { return false }
+    for i in 0..len(a) { if __low(a[i]) != __low(b[i]) { return false } }
+    true
+}
+fn __low(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+/// Methods and names of headers consist of these.
+fn __is_name(s: str) -> bool {
+    for c in s {
+        let plain = __low(c) >= 'a' && __low(c) <= 'z' || c >= '0' && c <= '9'
+        if !plain && __find_byte("!#$%&'*+-.^_`|~", c) < 0 { return false }
+    }
+    len(s) > 0
+}
+/// Without anything that could end the line, or be read as if it did.
+fn __is_value(s: str) -> bool {
+    for c in s { if c < 32 && c != '\t' || c == 127 { return false } }
+    true
+}
+fn __is_target(s: str) -> bool {
+    for c in s { if c <= 32 || c >= 127 || c == '#' { return false } }
+    len(s) > 0
+}
+/// A host, perhaps with a port. Other signs are allowed too, but nobody uses them, and
+/// some programs would see another host.
+fn __is_host(s: str) -> bool {
+    for c in s {
+        let plain = __low(c) >= 'a' && __low(c) <= 'z' || c >= '0' && c <= '9'
+        if !plain && __find_byte("-._~:[]", c) < 0 { return false }
+    }
+    true
+}
+
+// ---- reading ----
+
+/// Up to and without `end`, which must come within `most` bytes. None if there is nothing
+/// more at all.
+fn __until(mut s: Stream, end: str, most: i64) -> Result<Option<str>, str> {
+    var seen = 0
+    while true {
+        let have = len(s.buffer) - s.at
+        if find_from(s.buffer, end, s.at + seen) is Some(i) {
+            if i - s.at > most { return Err("too long") }
+            let part = __use(mut s, i - s.at)
+            s.at += len(end)
+            return Ok(Some(part))
+        }
+        if have > most { return Err("too long") }
+        seen = max(have - len(end), 0)
+        if !__fill(mut s)? { return if have == 0 { Ok(None) } else { Err("it ended in the middle") } }
+    }
+    Ok(None)
+}
+/// Waits for something to read. From its first byte on, a message has to go on at some
+/// speed, see `__move`.
+fn __begins(mut s: Stream) -> Result<bool, str> {
+    // The first byte is a single wait, unless it is part of something encrypted.
+    s.patience = if s.over is None { 0.0 } else { s.limit }
+    if s.at == len(s.buffer) && !__fill(mut s)? { return Ok(false) }
+    s.patience = s.limit
+    Ok(true)
+}
+/// Some send an empty line after a body, which is to be passed over (RFC 9112, 2.2).
+fn __past_empty(mut s: Stream) -> Result<bool, str> {
+    if s.buffer[s.at] != '\r' { return Ok(true) }
+    while len(s.buffer) - s.at < 2 { if !__fill(mut s)? { return Ok(false) } }
+    if s.buffer[s.at + 1] != '\n' { return Ok(true) }
+    s.at += 2
+    __begins(mut s)
+}
+/// The first line and the headers.
+fn __read_head(mut s: Stream) -> Result<Option<(str, [(str, str)])>, str> {
+    if !__begins(mut s)? { return Ok(None) }
+    let Some(text) = __until(mut s, "\r\n\r\n", __MOST_HEAD)? else { return Ok(None) }
+    var all: [(str, str)] = []
+    let first = unwrap_or(find(text, "\r\n"), len(text))
+    if !__is_value(text[..first]) { return Err("a wrong first line") }
+    var at = first + 2
+    while at < len(text) {
+        let end = unwrap_or(find_from(text, "\r\n", at), len(text))
+        push(mut all, __header_in(text[at..end])?)
+        at = end + 2
+    }
+    Ok(Some((copy(text[..first]), all)))
+}
+fn __header_in(row: str) -> Result<(str, str), str> {
+    let colon = __find_byte(row, ':')
+    if colon < 0 || !__is_name(row[..colon]) || !__is_value(row) { return Err("a wrong header") }
+    Ok((copy(row[..colon]), trim(row[colon + 1..])))
+}
+/// Digits only: no sign, and nothing that does not fit.
+fn __length(text: str) -> Result<i64, str> {
+    for c in text { if c < '0' || c > '9' { return Err("a wrong length") } }
+    let Some(n) = parse_int(text) else { return Err("a wrong length") }
+    Ok(n)
+}
+/// What the headers say about the body. `open`: without a length, it goes on until the
+/// connection ends. `new`: it is not HTTP/1.0, which has no chunks.
+fn __coming(headers: [(str, str)], open: bool, new: bool) -> Result<__Coming, str> {
+    var (lengths, codings) = (0, 0)
+    for h in headers {
+        if __same_word(h.0, "Content-Length") { lengths += 1 }
+        if __same_word(h.0, "Transfer-Encoding") { codings += 1 }
+    }
+    if lengths + codings > 1 { return Err("more than one length") }
+    var c = __Coming { how: if open { __UNTIL_END } else { __NOTHING }, left: 0, extra: 0, asks: false }
+    if codings == 1 {
+        if !new || !__same_word(unwrap(header(headers, "Transfer-Encoding")), "chunked") { return Err("an unknown transfer encoding") }
+        c.how = __CHUNKS
+    }
+    if lengths == 1 {
+        c.left = __length(unwrap(header(headers, "Content-Length")))?
+        c.how = if c.left > 0 { __LENGTH } else { __NOTHING }
+    }
+    Ok(c)
+}
+/// The next piece of a body, empty at its end.
+fn __next_piece(mut s: Stream, mut c: __Coming) -> Result<str, str> {
+    if c.how == __NOTHING { return Ok("") }
+    if c.asks {
+        c.asks = false
+        _ = write_text(mut s, "HTTP/1.1 100 Continue\r\n\r\n")?
+    }
+    if c.how == __CHUNKS && c.left <= 0 {
+        if c.left < 0 && read_bytes(mut s, 2)? != "\r\n" { return Err("a wrong chunk") }
+        c.left = __next_chunk(mut s, mut c.extra)?
+        if c.left == 0 {
+            c.how = __NOTHING
+            return Ok("")
+        }
+    }
+    let piece = read_some(mut s, if c.how == __UNTIL_END { 65536 } else { min(c.left, 65536) })?
+    if len(piece) == 0 && c.how != __UNTIL_END { return Err("it ended in the middle") }
+    c.left -= len(piece)
+    if len(piece) == 0 || c.how == __LENGTH && c.left == 0 { c.how = __NOTHING }
+    if c.how == __CHUNKS && c.left == 0 { c.left = -1 }
+    Ok(piece)
+}
+/// The size of the next chunk. After the last one, which has none, headers may follow
+/// that nothing here needs.
+fn __next_chunk(mut s: Stream, mut extra: i64) -> Result<i64, str> {
+    let Some(line) = __until(mut s, "\r\n", 1024)? else { return Err("it ended in the middle") }
+    if !__is_value(line) { return Err("a wrong chunk") }
+    let mark = __find_byte(line, ';')
+    let digits = trim(line[..if mark < 0 { len(line) } else { mark }])
+    // Space before it is not allowed, and some programs would read a zero.
+    if len(digits) == 0 || len(digits) > 15 || line[0] != digits[0] { return Err("a wrong chunk") }
+    var n = 0
+    for c in digits {
+        let d = __hex_digit(c)
+        if d < 0 { return Err("a wrong chunk") }
+        n = n * 16 + d
+    }
+    // Nobody uses what may stand behind the size, except to keep us busy.
+    extra += len(line) - len(digits)
+    while n == 0 && extra <= __MOST_HEAD {
+        let Some(row) = __until(mut s, "\r\n", __MOST_HEAD)? else { return Err("it ended in the middle") }
+        if len(row) == 0 { return Ok(0) }
+        _ = __header_in(row)?
+        extra += len(row) + 2
+    }
+    if extra > __MOST_HEAD { Err("too long") } else { Ok(n) }
+}
+fn __read_body(mut s: Stream, mut c: __Coming, most: i64) -> Result<str, str> {
+    var body = ""
+    while true {
+        if (if c.how == __UNTIL_END { 0 } else { max(c.left, 0) }) > most - len(body) { return Err("the body is too long") }
+        let piece = __next_piece(mut s, mut c)?
+        if len(piece) == 0 { return Ok(body) }
+        if len(piece) > most - len(body) { return Err("the body is too long") }
+        if len(body) == 0 { body = piece } else { push_str(mut body, piece) }
+    }
+    Ok(body)
+}
+
+// ---- writing ----
+
+fn __write_headers(mut out: str, headers: [(str, str)]) -> Result<bool, str> {
+    for h in headers {
+        if !__is_name(h.0) || !__is_value(h.1) { return Err("the header {h.0} has characters that are not allowed") }
+        if __same_word(h.0, "Content-Length") || __same_word(h.0, "Transfer-Encoding") { return Err("{h.0} is added by itself") }
+        push_str(mut out, "{h.0}: {h.1}\r\n")
+    }
+    Ok(true)
+}
+/// Sends some more of a body. Every piece goes out by itself, so join small ones first.
+fn write_piece(mut e: Exchange, text: str) -> Result<i64, str> {
+    if e.going == __HEAD_ONLY || len(text) == 0 { return Ok(len(text)) }
+    if len(e.zip) > 0 {
+        let small = zip_piece(mut e.zip[0], text)
+        _ = __write_piece(mut e, small)?
+        return Ok(len(text))
+    }
+    __write_piece(mut e, text)
+}
+fn __write_piece(mut e: Exchange, text: str) -> Result<i64, str> {
+    if e.going == __NOTHING || e.going == __NOT_YET { return Err("this is not the time for a body") }
+    if e.going == __LENGTH && len(text) > e.owed { return Err("this is more than was announced") }
+    // Unless all of it gets out, nothing may follow.
+    let how = replace(mut e.going, __NOTHING)
+    if how == __CHUNKS {
+        _ = write_text(mut e.stream, "{len(text):x}\r\n{text}\r\n")?
+    } else {
+        _ = write_text(mut e.stream, text)?
+        e.owed -= len(text)
+    }
+    e.going = how
+    Ok(len(text))
+}
+fn __end_body(mut e: Exchange) -> Result<bool, str> {
+    if len(e.zip) > 0 && (e.going == __CHUNKS || e.going == __UNTIL_END) {
+        let rest = end_zip(mut e.zip[0])
+        e.zip = []
+        _ = __write_piece(mut e, rest)?
+    }
+    if e.going == __NOTHING { return Err("the body did not get out") }
+    if e.going == __LENGTH && e.owed > 0 { return Err("this is less than was announced") }
+    if e.going == __CHUNKS { _ = write_text(mut e.stream, "0\r\n\r\n")? }
+    e.going = __NOTHING
+    Ok(true)
+}
+/// The next piece of the body that comes in, empty at its end. The answer to a request
+/// can only be read after `read_answer`.
+fn read_piece(mut e: Exchange) -> Result<str, str> {
+    if e.wrong != 0 { return Err("the body cannot be read any further") }
+    match move __next_unzipped(mut e) {
+        Ok(piece) => Ok(piece)
+        Err(why) => {
+            e.wrong = __status_for(why)
+            Err(why)
+        }
+    }
+}
+fn __next_unzipped(mut e: Exchange) -> Result<str, str> {
+    while true {
+        let piece = __next_piece(mut e.stream, mut e.coming)?
+        if len(e.unzip) == 0 { return Ok(piece) }
+        if len(piece) == 0 {
+            _ = end_unzip(e.unzip[0])?
+            return Ok("")
+        }
+        let more = unzip_piece(mut e.unzip[0], piece)?
+        // An empty one would mean the end.
+        if len(more) > 0 { return Ok(more) }
+    }
+    Ok("")
+}
+fn __exchange(move r: Request, move s: Stream) -> Exchange {
+    Exchange { request: r, response: Response { status: 0, headers: [], body: "" }, stream: s, coming: __Coming { how: __NOTHING, left: 0, extra: 0, asks: false }, going: __NOT_YET, owed: 0, new: true, last: false, wrong: 0, zip: [], unzip: [] }
+}
+
+// ---- as a client ----
+
+fn __request_head(r: Request, host: str, size: Option<i64>) -> Result<str, str> {
+    let target = if len(r.query) > 0 { "{r.path}?{r.query}" } else { copy(r.path) }
+    if !__is_name(r.method) || !__is_target(target) || !__is_host(host) || len(host) == 0 { return Err("the request has characters that are not allowed") }
+    if header(r.headers, "Host") is Some(_) { return Err("Host is added by itself") }
+    var out = "{r.method} {target} HTTP/1.1\r\nHost: {host}\r\n"
+    _ = __write_headers(mut out, r.headers)?
+    match size {
+        Some(n) => {
+            if n < 0 { return Err("{n} is not a length") }
+            if n > 0 || r.method == "POST" || r.method == "PUT" || r.method == "PATCH" { push_str(mut out, "Content-Length: {n}\r\n") }
+        }
+        None => push_str(mut out, "Transfer-Encoding: chunked\r\n")
+    }
+    push_str(mut out, "\r\n")
+    Ok(out)
+}
+fn __answer_to(mut s: Stream, method: str) -> Result<(Response, __Coming), str> {
+    for _ in 0..20 {
+        let Some((first, headers)) = __read_head(mut s)? else { return Err("no answer") }
+        if len(first) < 12 || !starts_with(first, "HTTP/1.") || first[8] != ' ' || len(first) > 12 && first[12] != ' ' { return Err("this is not HTTP") }
+        let status = __length(first[9..12])?
+        // Only says that more is coming.
+        if status >= 100 && status < 200 && status != 101 { continue }
+        let none = method == "HEAD" || status == 101 || status == 204 || status == 304 || method == "CONNECT" && status < 300
+        let coming = __coming(if none { [] } else { copy(headers) }, !none, first[7] != '0')?
+        return Ok((Response { status: status, headers: headers, body: "" }, coming))
+    }
+    Err("the answer never comes")
+}
+/// Sends a request over a connection and reads the answer. `host` is what the server
+/// is called, with `:port` if that is not the usual one. The connection can be used
+/// again unless the answer says `Connection: close` or this failed.
+fn send_request(mut s: Stream, host: str, r: Request) -> Result<Response, str> {
+    let head = __request_head(r, host, Some(len(r.body)))?
+    let result = __send(mut s, "{head}{r.body}", r.method)
+    s.patience = 0.0
+    // What is left of a wrong answer would be taken for the next one.
+    if result is Err(_) { __spoil(mut s, "this connection cannot be used after a failure") }
+    result
+}
+fn __send(mut s: Stream, all: str, method: str) -> Result<Response, str> {
+    if s.at < len(s.buffer) { return Err("the server sent something nobody asked for") }
+    s.patience = s.limit
+    _ = write_text(mut s, all)?
+    var (r, coming) = __answer_to(mut s, method)?
+    r.body = __read_body(mut s, mut coming, __MOST_ANSWER)?
+    Ok(r)
+}
+struct __Url { safe: bool, host: str, port: i64, path: str, query: str }
+
+/// The length of a name such as `https` before a colon, or -1.
+fn __scheme(url: str) -> i64 {
+    for i in 0..len(url) {
+        if url[i] == ':' { return if i > 0 { i } else { -1 } }
+        let letter = __low(url[i]) >= 'a' && __low(url[i]) <= 'z'
+        if !letter && (i == 0 || !(url[i] >= '0' && url[i] <= '9') && __find_byte("+-.", url[i]) < 0) { return -1 }
+    }
+    -1
+}
+/// Takes an address apart. What is not allowed in one is escaped or refused.
+fn __take_apart(url: str) -> Result<__Url, str> {
+    let name = max(__scheme(url), 0)
+    let safe = __same_word(url[..name], "https")
+    if !safe && !__same_word(url[..name], "http") || !starts_with(url[name..], "://") { return Err("{url}: an address starts with http:// or https://") }
+    var rest = copy(url[name + 3..])
+    let mark = __find_byte(rest, '#')
+    if mark >= 0 { rest = copy(rest[..mark]) }
+    var end = 0
+    while end < len(rest) && rest[end] != '/' && rest[end] != '?' { end += 1 }
+    let place = copy(rest[..end])
+    // A name before an @ is mostly there to deceive, and so is a \, which browsers take
+    // for a /.
+    if len(place) == 0 || !__is_host(place) { return Err("{url}: this has no proper host") }
+    var (host, port) = (copy(place), if safe { 443 } else { 80 })
+    // An IPv6 address is in brackets, as it has colons itself.
+    let close = __find_byte(place, ']')
+    if place[0] == '[' {
+        if close < 0 || __v6(place[1..close]) is None { return Err("{url}: this has no proper host") }
+        host = copy(place[1..close])
+    }
+    let after = if place[0] == '[' { close + 1 } else { __find_byte(place, ':') }
+    if after >= 0 && after < len(place) {
+        if place[after] != ':' { return Err("{url}: this has no proper host") }
+        if place[0] != '[' { host = copy(place[..after]) }
+        port = __length(place[after + 1..])?
+    }
+    if len(host) == 0 || port < 1 || port > 65535 { return Err("{url}: this has no proper host") }
+    var target = ""
+    for c in rest[end..] { if c <= 32 || c >= 127 || __find_byte("\"<>\\^`\{|\}", c) >= 0 { __push_escaped(mut target, c) } else { push_byte(mut target, c) } }
+    let ask = __find_byte(target, '?')
+    let path = if ask < 0 { copy(target) } else { copy(target[..ask]) }
+    let query = if ask < 0 { "" } else { copy(target[ask + 1..]) }
+    Ok(__Url { safe: safe, host: host, port: port, path: if len(path) == 0 { "/" } else { __no_dots(path) }, query: query })
+}
+/// `.` and `..` in a path mean this folder and the one it is in, for whoever asks. A server
+/// need not know them (RFC 3986, 5.2.4).
+fn __no_dots(path: str) -> str {
+    if find(path, "/.") is None { return copy(path) }
+    let parts = split(path[1..], "/")
+    var kept: [str] = []
+    for i, p in parts {
+        if p == ".." { _ = pop(mut kept) }
+        if p != "." && p != ".." { push(mut kept, copy(p)) } else if i == len(parts) - 1 { push(mut kept, "") }
+    }
+    "/{join(kept, "/")}"
+}
+/// Where a redirect from `u` to `place` leads.
+fn __next_url(u: __Url, place: str) -> str {
+    let start = if u.safe { "https:" } else { "http:" }
+    if __scheme(place) > 0 { return copy(place) }
+    if starts_with(place, "//") { return "{start}{place}" }
+    let host = __host_of(u)
+    if starts_with(place, "/") { return "{start}//{host}{place}" }
+    if starts_with(place, "?") { return "{start}//{host}{u.path}{place}" }
+    var end = len(u.path)
+    while end > 0 && u.path[end - 1] != '/' { end -= 1 }
+    "{start}//{host}{u.path[..end]}{place}"
+}
+fn __host_of(u: __Url) -> str {
+    let name = if __find_byte(u.host, ':') >= 0 { "[{u.host}]" } else { copy(u.host) }
+    if u.port == (if u.safe { 443 } else { 80 }) { name } else { "{name}:{u.port}" }
+}
+/// Connects and sends the head, and `body` with it.
+fn __begin(method: str, url: str, headers: [(str, str)], size: Option<i64>, body: str, seconds: f64, open: fn(str, i64, f64) -> Result<Stream, str>, safe: bool) -> Result<Exchange, str> {
+    let u = __take_apart(url)?
+    if u.safe && !safe { return Err("{url}: this needs \"std/https\"") }
+    var all = copy(headers)
+    push(mut all, ("Connection", "close"))
+    let r = Request { method: copy(method), path: copy(u.path), query: copy(u.query), headers: all, body: "" }
+    let head = __request_head(r, __host_of(u), size)?
+    var e = __exchange(r, if u.safe { open(u.host, u.port, seconds)? } else { connect(u.host, u.port, seconds)? })
+    e.stream.patience = e.stream.limit
+    _ = write_text(mut e.stream, "{head}{body}")?
+    e.going = if size is None { __CHUNKS } else { __LENGTH }
+    e.owed = unwrap_or(size, 0) - len(body)
+    Ok(e)
+}
+/// Sends the request and reads the head of the answer, following redirects.
+/// `extra` are headers that say nothing about anyone.
+fn __ask_url(method: str, url: str, headers: [(str, str)], extra: [(str, str)], body: str, seconds: f64, open: fn(str, i64, f64) -> Result<Stream, str>, safe: bool) -> Result<Exchange, str> {
+    var at = copy(url)
+    var all = copy(headers)
+    extend(mut all, extra)
+    for _ in 0..10 {
+        var e = __begin(method, at, all, Some(len(body)), body, seconds, open, safe)?
+        let status = read_answer(mut e)?
+        let moved = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+        // Anything else than asking is not simply done again somewhere else, and headers
+        // may hold secrets that are only meant for the first host.
+        if !moved || method != "GET" || len(headers) > 0 { return Ok(e) }
+        let Some(place) = header(e.response.headers, "Location") else { return Ok(e) }
+        let u = __take_apart(at)?
+        at = __next_url(u, place)
+        if u.safe && !__take_apart(at)?.safe { return Err("{at}: a redirect from an encrypted page to one that is not") }
+    }
+    Err("{url}: too many redirects")
+}
+fn __request_url(method: str, url: str, headers: [(str, str)], body: str, seconds: f64, most: i64, open: fn(str, i64, f64) -> Result<Stream, str>, safe: bool) -> Result<Response, str> {
+    // Whoever asks for compressed answers, or for a part of one, gets just that.
+    let zip = header(headers, "Accept-Encoding") is None && header(headers, "Range") is None
+    var e = __ask_url(method, url, headers, if zip { [("Accept-Encoding", "gzip")] } else { [] }, body, seconds, open, safe)?
+    let body = __read_body(mut e.stream, mut e.coming, most)?
+    e.response.body = if zip && len(body) > 0 && __was_zipped(mut e.response) { gunzip(body, most)? } else { body }
+    Ok(e.response)
+}
+/// Whether the body is compressed. If so, the headers will be about what it was.
+fn __was_zipped(mut r: Response) -> bool {
+    let how = unwrap_or(header(r.headers, "Content-Encoding"), "")
+    if !__same_word(how, "gzip") && !__same_word(how, "x-gzip") { return false }
+    var left: [(str, str)] = []
+    for h in r.headers { if !__same_word(h.0, "Content-Encoding") && !__same_word(h.0, "Content-Length") { push(mut left, copy(h)) } }
+    r.headers = left
+    true
+}
+/// Like `__ask_url` for GET, and reading the pieces gives them back uncompressed.
+fn __ask_pieces(url: str, seconds: f64, open: fn(str, i64, f64) -> Result<Stream, str>, safe: bool) -> Result<Exchange, str> {
+    var e = __ask_url("GET", url, [], [("Accept-Encoding", "gzip")], "", seconds, open, safe)?
+    if e.coming.how != __NOTHING && __was_zipped(mut e.response) { e.unzip = [new_unzipper(1 << 62)] }
+    Ok(e)
+}
+fn __plain(host: str, port: i64, seconds: f64) -> Result<Stream, str> { connect(host, port, seconds) }
+
+/// Gets a page, following redirects. No single wait takes longer than `seconds`, and all
+/// of them together only if at least 1000 bytes come each second.
+fn fetch(url: str, seconds: f64) -> Result<Response, str> {
+    request_url("GET", url, [], "", seconds)
+}
+/// Any request. Redirects are only followed for a GET without headers of your own.
+fn request_url(method: str, url: str, headers: [(str, str)], body: str, seconds: f64) -> Result<Response, str> {
+    __request_url(method, url, headers, body, seconds, __MOST_ANSWER, __plain, false)
+}
+/// Like `fetch`, with an Err if the body has more than `most` bytes; otherwise that is 1 GB.
+fn fetch_at_most(url: str, seconds: f64, most: i64) -> Result<Response, str> {
+    __request_url("GET", url, [], "", seconds, most, __plain, false)
+}
+/// Like `fetch`, but `response` has no body yet: get that with `read_piece`.
+fn fetch_pieces(url: str, seconds: f64) -> Result<Exchange, str> {
+    __ask_pieces(url, seconds, __plain, false)
+}
+/// Begins a request whose body follows with `write_piece`. `size` is its length; servers
+/// must know HTTP/1.1 if that is None. Then comes `read_answer`.
+fn start_request(method: str, url: str, headers: [(str, str)], size: Option<i64>, seconds: f64) -> Result<Exchange, str> {
+    __begin(method, url, headers, size, "", seconds, __plain, false)
+}
+/// Ends the request and waits for the answer. Gives its status; `response` has the
+/// headers, and `read_piece` the body.
+fn read_answer(mut e: Exchange) -> Result<i64, str> {
+    _ = __end_body(mut e)?
+    let (r, coming) = __answer_to(mut e.stream, e.request.method)?
+    e.response = r
+    e.coming = coming
+    Ok(e.response.status)
+}
+
+// ---- as a server ----
+
+/// Answers all requests that come over a connection, until the other side ends it, says
+/// nothing for too long or something is wrong. Bodies may have up to `most` bytes. Gives
+/// how many requests there were. `wait_at_most` sets how long is too long; without it,
+/// that is 60 seconds.
+fn serve_connection(mut s: Stream, most: i64, answer: fn(Request) -> Response) -> Result<i64, str> {
+    serve_pieces(mut s, fn(mut e: Exchange) -> Result<bool, str> {
+        match move __read_body(mut e.stream, mut e.coming, most) {
+            Ok(body) => e.request.body = body
+            Err(why) => {
+                e.wrong = __status_for(why)
+                return Err(why)
+            }
+        }
+        let r = answer(e.request)
+        __answer_whole(mut e, r)
+    })
+}
+/// The answer, compressed if whoever asks can read that and it gets smaller. Not for
+/// answers that hold a secret next to something the asker chose: the size gives it away.
+fn zipped(r: Request, move a: Response) -> Response {
+    if len(a.body) < 200 || header(a.headers, "Content-Encoding") is Some(_) || header(a.headers, "Content-Range") is Some(_) { return a }
+    // Others must not get this one from a cache.
+    push(mut a.headers, ("Vary", "Accept-Encoding"))
+    if !__takes_gzip(unwrap_or(header(r.headers, "Accept-Encoding"), "")) { return a }
+    let small = gzip(a.body)
+    if len(small) < len(a.body) {
+        a.body = small
+        push(mut a.headers, ("Content-Encoding", "gzip"))
+    }
+    a
+}
+/// Whether a list such as `br, gzip;q=0.5` has it, and not with a weight of zero.
+fn __takes_gzip(list: str) -> bool {
+    for one in split(list, ",") {
+        let parts = split(one, ";")
+        if !__same_word(trim(parts[0]), "gzip") { continue }
+        if len(parts) < 2 { return true }
+        let weight = trim(parts[1])
+        return !(starts_with(weight, "q=0") && parse_float(weight[2..]) == Some(0.0))
+    }
+    false
+}
+/// The same for big bodies: `answer` reads the request with `read_piece` if it wants to,
+/// then calls `start_answer` and `write_piece`. If it gives an Err, the connection ends,
+/// so that nobody takes half an answer for a whole one.
+fn serve_pieces(mut s: Stream, answer: fn(mut Exchange) -> Result<bool, str>) -> Result<i64, str> {
+    if s.limit == 0.0 { wait_at_most(mut s, 60.0) }
+    // It moves into the exchange and back; what stands there meanwhile is no file.
+    let none = Stream { fd: -1, socket: false, limit: 0.0, patience: 0.0, buffer: "", at: 0, over: None }
+    var e = __exchange(Request { method: "", path: "", query: "", headers: [], body: "" }, replace(mut s, none))
+    let count = __serve(mut e, answer)
+    e.stream.patience = 0.0
+    s = e.stream
+    count
+}
+fn __serve(mut e: Exchange, answer: fn(mut Exchange) -> Result<bool, str>) -> Result<i64, str> {
+    var count = 0
+    while true {
+        match __next_request(mut e) {
+            Ok(more) => if !more { return Ok(count) }
+            Err(why) => return __refuse(mut e, __status_for(why), why)
+        }
+        if answer(mut e) is Err(why) {
+            if e.going == __NOT_YET { return __refuse(mut e, if e.wrong != 0 { e.wrong } else { 500 }, why) }
+            return Err(copy(why))
+        }
+        if e.going == __NOT_YET { return __refuse(mut e, 500, "there was no answer") }
+        _ = __end_body(mut e)?
+        count += 1
+        let unread = e.coming.how != __NOTHING || e.last && e.stream.at < len(e.stream.buffer)
+        if unread { __hang_up(mut e.stream) }
+        if unread || e.last { return Ok(count) }
+    }
+    Ok(count)
+}
+/// Reads up to the body. False if there is nothing more.
+fn __next_request(mut e: Exchange) -> Result<bool, str> {
+    e.going = __NOT_YET
+    e.zip = []
+    e.request = Request { method: "", path: "", query: "", headers: [], body: "" }
+    // Nobody asked anything if this fails, so an answer to it could be taken for one to
+    // the next request.
+    let Ok(true) = __begins(mut e.stream) else { return Ok(false) }
+    let Ok(true) = __past_empty(mut e.stream) else { return Ok(false) }
+    let Some((first, all)) = __read_head(mut e.stream)? else { return Ok(false) }
+    var headers = all
+    let words = split(first, " ")
+    if len(words) != 3 || !__is_name(words[0]) || !__is_target(words[1]) { return Err("a wrong first line") }
+    e.new = words[2] == "HTTP/1.1"
+    if !e.new && words[2] != "HTTP/1.0" { return Err("an unknown version") }
+    var (hosts, target) = (0, copy(words[1]))
+    for h in headers {
+        if !__same_word(h.0, "Host") { continue }
+        hosts += 1
+        if !__is_host(h.1) { return Err("a wrong Host") }
+    }
+    if hosts > 1 || e.new && hosts == 0 { return Err("one Host is needed") }
+    // Every server has to understand whole addresses, though they are meant for proxies.
+    // The host must be the same in both places, or two programs could disagree on it.
+    if __scheme(target) > 0 && starts_with(target[__scheme(target)..], "://") {
+        let from = __scheme(target) + 3
+        var end = from
+        while end < len(target) && target[end] != '/' && target[end] != '?' { end += 1 }
+        if hosts == 0 { push(mut headers, ("Host", copy(target[from..end]))) }
+        if end == from || !__is_host(target[from..end]) || !__same_word(unwrap(header(headers, "Host")), target[from..end]) { return Err("a wrong Host") }
+        target = if end < len(target) && target[end] == '/' { copy(target[end..]) } else { "/{target[end..]}" }
+    }
+    if target[0] != '/' && (target != "*" || words[0] != "OPTIONS") { return Err("a wrong first line") }
+    e.coming = __coming(headers, false, e.new)?
+    if e.new && header(headers, "Expect") is Some(x) && __same_word(x, "100-continue") { e.coming.asks = true }
+    e.last = !e.new || __closes(headers)
+    let ask = __find_byte(target, '?')
+    let path = if ask < 0 { copy(target) } else { copy(target[..ask]) }
+    let query = if ask < 0 { "" } else { copy(target[ask + 1..]) }
+    e.request = Request { method: copy(words[0]), path: path, query: query, headers: headers, body: "" }
+    Ok(true)
+}
+fn __closes(headers: [(str, str)]) -> bool {
+    for h in headers {
+        if !__same_word(h.0, "Connection") { continue }
+        for w in split(h.1, ",") { if __same_word(trim(w), "close") { return true } }
+    }
+    false
+}
+fn __status_for(why: str) -> i64 {
+    match why {
+        "it took too long" => 408
+        "the body is too long" => 413
+        "too long" => 431
+        "an unknown version" => 505
+        _ => 400
+    }
+}
+fn __refuse(mut e: Exchange, status: i64, why: str) -> Result<i64, str> {
+    e.last = true
+    // What went wrong in our own program is not for strangers.
+    _ = __answer_whole(mut e, response(status, "text/plain", if status == 500 { "{__reason(500)}\n" } else { "{why}\n" }))
+    __hang_up(mut e.stream)
+    Err(copy(why))
+}
+/// Closing with something unread would throw our answer away on its way.
+fn __hang_up(mut s: Stream) {
+    end_writing(mut s)
+    for _ in 0..64 { if read_some(mut s, 65536) is Ok(t) && len(t) > 0 { continue }; break }
+}
+/// Begins the answer in `serve_pieces`; its body follows with `write_piece`. `size` is
+/// its length, or None if that is not known.
+fn start_answer(mut e: Exchange, status: i64, headers: [(str, str)], size: Option<i64>) -> Result<i64, str> {
+    let head = __answer_head(mut e, status, headers, size)?
+    write_text(mut e.stream, head)
+}
+/// The same, and the body goes out compressed if whoever asks can read that; see `zipped`.
+/// Each `write_piece` arrives whole, so join very small ones.
+fn start_answer_zipped(mut e: Exchange, status: i64, headers: [(str, str)]) -> Result<i64, str> {
+    var all = copy(headers)
+    push(mut all, ("Vary", "Accept-Encoding"))
+    let zip = header(headers, "Content-Encoding") is None && status != 204 && status != 304 && __takes_gzip(unwrap_or(header(e.request.headers, "Accept-Encoding"), ""))
+    if zip { push(mut all, ("Content-Encoding", "gzip")) }
+    let n = start_answer(mut e, status, all, None)?
+    if zip && e.going != __HEAD_ONLY { e.zip = [new_zipper()] }
+    Ok(n)
+}
+fn __answer_head(mut e: Exchange, status: i64, headers: [(str, str)], size: Option<i64>) -> Result<str, str> {
+    if e.going != __NOT_YET { return Err("there is an answer already") }
+    if status < 200 || status > 599 { return Err("{status} is not the status of an answer") }
+    let n = unwrap_or(size, 0)
+    if n < 0 { return Err("{n} is not a length") }
+    var out = "HTTP/1.1 {status} {__reason(status)}\r\n"
+    _ = __write_headers(mut out, headers)?
+    let none = status == 204 || status == 304
+    var how = if none || e.request.method == "HEAD" { __HEAD_ONLY } else if size is Some(_) { __LENGTH } else if e.new { __CHUNKS } else { __UNTIL_END }
+    if !none && size is Some(_) { push_str(mut out, "Content-Length: {n}\r\n") }
+    if !none && size is None && e.new { push_str(mut out, "Transfer-Encoding: chunked\r\n") }
+    let said = __closes(headers)
+    // What is left of the request would be taken for the next one.
+    if said || how == __UNTIL_END || e.coming.how != __NOTHING { e.last = true }
+    if e.last && !said { push_str(mut out, "Connection: close\r\n") }
+    push_str(mut out, "\r\n")
+    e.going = how
+    e.owed = n
+    e.stream.patience = e.stream.limit
+    Ok(out)
+}
+fn __answer_whole(mut e: Exchange, r: Response) -> Result<bool, str> {
+    var out = __answer_head(mut e, r.status, r.headers, Some(len(r.body)))?
+    if e.going == __LENGTH && len(r.body) <= 65536 {
+        push_str(mut out, r.body)
+        e.owed = 0
+    }
+    _ = write_text(mut e.stream, out)?
+    if e.owed > 0 { _ = write_piece(mut e, r.body)? }
+    Ok(true)
+}
+fn __reason(status: i64) -> str {
+    match status {
+        200 => "OK"
+        201 => "Created"
+        204 => "No Content"
+        301 => "Moved Permanently"
+        302 => "Found"
+        303 => "See Other"
+        304 => "Not Modified"
+        307 => "Temporary Redirect"
+        308 => "Permanent Redirect"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        408 => "Request Timeout"
+        413 => "Content Too Large"
+        429 => "Too Many Requests"
+        431 => "Request Header Fields Too Large"
+        500 => "Internal Server Error"
+        503 => "Service Unavailable"
+        505 => "HTTP Version Not Supported"
+        _ => "Status"
+    }
+}
+
+// ---- addresses ----
+
+fn __push_escaped(mut out: str, c: u8) {
+    let digits = "0123456789ABCDEF"
+    push_byte(mut out, '%')
+    push_byte(mut out, digits[(c >> 4) as i64])
+    push_byte(mut out, digits[(c & 15) as i64])
+}
+/// Text as one part of an address: all but letters, digits and `-._~` is written as `%`
+/// and two digits.
+fn escape_url(text: str) -> str {
+    var out = ""
+    for c in text {
+        let plain = __low(c) >= 'a' && __low(c) <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~'
+        if plain { push_byte(mut out, c) } else { __push_escaped(mut out, c) }
+    }
+    out
+}
+/// The other way round. None if a `%` is not followed by two digits. The result can hold
+/// anything, such as `/` and `..`, so check it before using it as the name of a file.
+fn unescape_url(text: str) -> Option<str> {
+    var (out, i) = ("", 0)
+    while i < len(text) {
+        if text[i] != '%' {
+            push_byte(mut out, text[i])
+            i += 1
+            continue
+        }
+        if i + 2 >= len(text) { return None }
+        let (a, b) = (__hex_digit(text[i + 1]), __hex_digit(text[i + 2]))
+        if a < 0 || b < 0 { return None }
+        push_byte(mut out, (a * 16 + b) as u8)
+        i += 3
+    }
+    Some(out)
+}
+/// The value of a name in `a=1&b=two+words`, which is how queries and forms look.
+fn query_value(query: str, name: str) -> Option<str> {
+    for part in split(query, "&") {
+        let i = __find_byte(part, '=')
+        let (key, value) = if i < 0 { (copy(part), "") } else { (copy(part[..i]), copy(part[i + 1..])) }
+        if unescape_url(replace_all(key, "+", " ")) is Some(k) && k == name { return unescape_url(replace_all(value, "+", " ")) }
+    }
+    None
+}

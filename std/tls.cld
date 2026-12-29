@@ -1,0 +1,226 @@
+// Encrypted connections (TLS 1.2 and 1.3), done by OpenSSL 3, which must be installed.
+// A server's certificate is always checked, against the system's list and the host name.
+import "std/io"
+import "std/net"
+import "std/text"
+
+extern "ssl" {
+    fn TLS_client_method() -> i64
+    fn TLS_server_method() -> i64
+    fn SSL_CTX_new(method: i64) -> i64
+    fn SSL_CTX_free(ctx: i64)
+    fn SSL_CTX_up_ref(ctx: i64) -> i32
+    fn SSL_CTX_use_certificate_chain_file(ctx: i64, path: str) -> i32
+    fn SSL_CTX_use_PrivateKey_file(ctx: i64, path: str, kind: i32) -> i32
+    fn SSL_CTX_check_private_key(ctx: i64) -> i32
+    fn SSL_CTX_ctrl(ctx: i64, cmd: i32, n: i64, p: i64) -> i64
+    fn SSL_CTX_set_options(ctx: i64, options: u64) -> u64
+    fn SSL_CTX_set_default_verify_paths(ctx: i64) -> i32
+    fn SSL_CTX_load_verify_store(ctx: i64, at: str) -> i32
+    fn SSL_CTX_set_verify(ctx: i64, mode: i32, callback: i64)
+    fn SSL_new(ctx: i64) -> i64
+    fn SSL_free(ssl: i64)
+    fn SSL_ctrl(ssl: i64, cmd: i32, n: i64, p: str) -> i64
+    fn SSL_set1_host(ssl: i64, name: str) -> i32
+    fn SSL_set_fd(ssl: i64, fd: i32) -> i32
+    fn SSL_connect(ssl: i64) -> i32
+    fn SSL_accept(ssl: i64) -> i32
+    fn SSL_read(ssl: i64, p: i64, n: i32) -> i32
+    fn SSL_write(ssl: i64, p: i64, n: i32) -> i32
+    fn SSL_shutdown(ssl: i64) -> i32
+    fn SSL_set_quiet_shutdown(ssl: i64, on: i32)
+    fn SSL_get_error(ssl: i64, r: i32) -> i32
+    fn SSL_get_verify_result(ssl: i64) -> i64
+    fn SSL_set_alpn_protos(ssl: i64, names: str, size: u32) -> i32
+    fn SSL_get0_alpn_selected(ssl: i64, mut p: i64, mut size: u32)
+    fn SSL_CTX_set_alpn_select_cb(ctx: i64, choose: fn(i64, i64, i64, i64, u32, i64) -> i32, arg: i64)
+}
+extern "crypto" {
+    fn X509_verify_cert_error_string(n: i64) -> i64
+    fn ERR_get_error() -> u64
+    fn ERR_clear_error()
+    fn ERR_error_string_n(e: u64, p: i64, n: u64)
+}
+/// Agreeing on everything again in the middle, which only TLS 1.2 knows, has been good
+/// for attacks and for nothing else here.
+const __NO_RENEGOTIATION: u64 = 1 << 30
+struct __Tls { ctx: i64, ssl: i64, drop __end_tls }
+
+fn __end_tls(mut t: __Tls) {
+    if t.ssl != 0 { SSL_free(t.ssl) }
+    if t.ctx != 0 { SSL_CTX_free(t.ctx) }
+}
+/// What went wrong. Only right after it did: other tasks share the list of errors.
+fn __why(ssl: i64) -> str {
+    let e = ERR_get_error()
+    if ssl != 0 && SSL_get_verify_result(ssl) != 0 {
+        return "the certificate is not valid: {__text_at(X509_verify_cert_error_string(SSL_get_verify_result(ssl)))}"
+    }
+    if e == 0 { return "the other side is gone" }
+    let room = list(256, 0 as u8)
+    ERR_error_string_n(e, __ptr(room), 256)
+    __text_at(__ptr(room))
+}
+/// Waits if that is all OpenSSL wants, but not beyond the moment `until`. Otherwise it
+/// says what is wrong.
+fn __tls_wait(ssl: i64, r: i32, fd: i64, limit: f64, until: f64) -> Option<str> {
+    let kind = SSL_get_error(ssl, r)
+    if kind != 2 && kind != 3 {
+        let why = __why(ssl)
+        // Nothing may follow a failure, above all not the word that all of it was sent.
+        SSL_set_quiet_shutdown(ssl, 1)
+        return Some(why)
+    }
+    if (until == 0.0 || __moment() < until) && __await(fd, if kind == 2 { 1 } else { 4 }, limit) { return None }
+    Some(__error(-110))
+}
+/// Like `connect` in "std/net", but encrypted.
+fn connect_tls(host: str, port: i64, seconds: f64) -> Result<Stream, str> {
+    match move __connect_for(host, port, seconds, "") {
+        Ok((s, _)) => Ok(s)
+        Err(e) => Err(e)
+    }
+}
+/// `offer` are the protocols to choose from, each after its length in one byte. Gives the
+/// one that the server chose, or nothing.
+fn __connect_for(host: str, port: i64, seconds: f64, offer: str) -> Result<(Stream, str), str> {
+    if __find_byte(host, 0) >= 0 { return Err("{host} is not a host name") }
+    var s = connect(host, port, seconds)?
+    ERR_clear_error()
+    var t = __Tls { ctx: SSL_CTX_new(TLS_client_method()), ssl: 0 }
+    if t.ctx == 0 { return Err(__why(0)) }
+    SSL_CTX_set_verify(t.ctx, 1, 0)
+    SSL_CTX_set_options(t.ctx, __NO_RENEGOTIATION)
+    // 123: the oldest version allowed, TLS 1.2.
+    if SSL_CTX_ctrl(t.ctx, 123, 0x303, 0) != 1 || SSL_CTX_set_default_verify_paths(t.ctx) != 1 { return Err(__why(0)) }
+    // On Windows the list is not in a file.
+    if __os() == 2 && SSL_CTX_load_verify_store(t.ctx, "org.openssl.winstore://") != 1 { ERR_clear_error() }
+    t.ssl = SSL_new(t.ctx)
+    if t.ssl == 0 { return Err(__why(0)) }
+    // `example.com.` is a full name, but certificates and servers know it without the dot.
+    let name = copy(host[..if ends_with(host, ".") { len(host) - 1 } else { len(host) }])
+    // OpenSSL would check nothing for an empty name.
+    if len(name) == 0 { return Err("{host} is not a host name") }
+    if SSL_set1_host(t.ssl, name) != 1 || SSL_set_fd(t.ssl, s.fd as i32) != 1 { return Err(__why(0)) }
+    // 55: tells the server which host is meant; only names are allowed there.
+    if __raw_address(name) is None && SSL_ctrl(t.ssl, 55, 0, name) != 1 { return Err(__why(0)) }
+    // This one gives 0 if all is well.
+    if len(offer) > 0 && SSL_set_alpn_protos(t.ssl, offer, len(offer) as u32) != 0 { return Err(__why(0)) }
+    let ssl = t.ssl
+    if __through(mut s, t, false) is Err(e) { return Err("{host}: {e}") }
+    var (p, n) = (0, 0 as u32)
+    SSL_get0_alpn_selected(ssl, mut p, mut n)
+    var chosen = ""
+    for i in 0..n as i64 { push_byte(mut chosen, __load::<u8>(p + i)) }
+    Ok((s, chosen))
+}
+/// Tells clients of this server that it knows HTTP/2 too, so answer them with `serve_http`
+/// of "std/http2".
+fn offer_http2(mut i: Identity) {
+    // OpenSSL calls this with the list of the client, and has checked how it is made.
+    SSL_CTX_set_alpn_select_cb(i.ctx, fn(ssl: i64, out: i64, size: i64, list: i64, n: u32, arg: i64) -> i32 {
+        for want in ["h2", "http/1.1"] {
+            var at = 0
+            while at < n as i64 {
+                let k = __load::<u8>(list + at) as i64
+                var same = k == len(want)
+                for c in 0..min(k, len(want)) { same = same && __load::<u8>(list + at + 1 + c) == want[c] }
+                if same {
+                    __store(out, list + at + 1)
+                    __store(size, k as u8)
+                    return 0
+                }
+                at += 1 + k
+            }
+        }
+        // No connection at all: whoever speaks something else is in the wrong place.
+        2
+    }, 0)
+}
+/// What a server shows to prove who it is. A copy is the same one.
+struct Identity { ctx: i64, drop __end_identity, copy __same_identity }
+
+fn __end_identity(mut i: Identity) { SSL_CTX_free(i.ctx) }
+fn __same_identity(i: Identity) -> Identity {
+    if SSL_CTX_up_ref(i.ctx) != 1 { panic("OpenSSL failed") }
+    Identity { ctx: i.ctx }
+}
+/// For servers, from two files in PEM format: the certificate, followed by those that
+/// vouch for it, and its private key. Keep the second one secret.
+fn load_identity(certificates: str, key: str) -> Result<Identity, str> {
+    if __find_byte(certificates, 0) >= 0 || __find_byte(key, 0) >= 0 { return Err(__error(-22)) }
+    ERR_clear_error()
+    let ctx = SSL_CTX_new(TLS_server_method())
+    if ctx == 0 { return Err(__why(0)) }
+    let i = Identity { ctx: ctx }
+    SSL_CTX_set_options(ctx, __NO_RENEGOTIATION)
+    if SSL_CTX_ctrl(ctx, 123, 0x303, 0) != 1 { return Err(__why(0)) }
+    if SSL_CTX_use_certificate_chain_file(ctx, certificates) != 1 { return Err("{certificates}: {__why(0)}") }
+    // 1 is the PEM format.
+    if SSL_CTX_use_PrivateKey_file(ctx, key, 1) != 1 || SSL_CTX_check_private_key(ctx) != 1 { return Err("{key}: {__why(0)}") }
+    Ok(i)
+}
+/// Encrypts a connection that `accept` gave. This waits for the client, so do it in the
+/// task or thread for that client, after `wait_at_most`. If it fails, nothing more can be
+/// read or written, so nothing goes out unencrypted by mistake.
+fn encrypt(mut s: Stream, identity: Identity) -> Result<bool, str> {
+    let new = s.socket && s.over is None && s.at == len(s.buffer)
+    ERR_clear_error()
+    // It keeps what it needs of the identity by itself.
+    let t = __Tls { ctx: 0, ssl: if new { SSL_new(identity.ctx) } else { 0 } }
+    if t.ssl == 0 || SSL_set_fd(t.ssl, s.fd as i32) != 1 {
+        __spoil(mut s, "the connection could not be encrypted")
+        return Err(if new { __why(0) } else { "only a new connection can be encrypted" })
+    }
+    __through(mut s, t, true)
+}
+/// Begins the encryption, and from then on sends everything through it.
+fn __through(mut s: Stream, move t: __Tls, server: bool) -> Result<bool, str> {
+    // OpenSSL never waits by itself, so that other tasks can go on.
+    __syscall(72, s.fd, 4, 2048)
+    let fd = s.fd
+    // All of it has to be done in this time. Strangers always have a limit.
+    let limit = if server && s.limit == 0.0 { 60.0 } else { s.limit }
+    let until = if limit == 0.0 { 0.0 } else { __moment() + limit }
+    while true {
+        ERR_clear_error()
+        let old = __calm()
+        let r = if server { SSL_accept(t.ssl) } else { SSL_connect(t.ssl) }
+        __calm_end(old)
+        if r == 1 { break }
+        if __tls_wait(t.ssl, r, fd, limit, until) is Some(why) {
+            __spoil(mut s, "the connection could not be encrypted")
+            return Err(copy(why))
+        }
+    }
+    s.over = Some(fn(what: i64, p: i64, n: i64, limit: f64, patience: f64) -> Result<i64, str> {
+        // One record at a time, so that patience can grow in between. What came of a
+        // record does not count before the rest is there. OpenSSL allows reading before a
+        // write is repeated, if that one stays the same.
+        let k = min(n, 16384) as i32
+        let until = if patience == 0.0 { 0.0 } else { __moment() + patience + 16.0 }
+        while true {
+            ERR_clear_error()
+            let old = __calm()
+            let r = match what {
+                0 | 4 => SSL_read(t.ssl, p, k)
+                1 | 3 => SSL_write(t.ssl, p, k)
+                _ => SSL_shutdown(t.ssl)
+            }
+            __calm_end(old)
+            if r > 0 || what == 2 { return Ok(r as i64) }
+            let kind = SSL_get_error(t.ssl, r)
+            // 6: the other side ended it properly.
+            if what & 1 == 0 && kind == 6 { return Ok(0) }
+            if what == 4 && (kind == 2 || kind == 3) { return Ok(-1) }
+            if what == 3 && kind == 3 && (until == 0.0 || __moment() < until) && __await(fd, 5, limit) { return Ok(0) }
+            if __tls_wait(t.ssl, r, fd, limit, until) is Some(why) {
+                // Half of a record may be on its way.
+                if what & 1 == 1 { SSL_set_quiet_shutdown(t.ssl, 1) }
+                return Err(copy(why))
+            }
+        }
+        Ok(0)
+    })
+    Ok(true)
+}

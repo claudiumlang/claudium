@@ -1,0 +1,65 @@
+// A program that runs without an operating system. In this folder:
+//   claudium build --release --bare kernel.cld
+//   clang --target=x86_64-none-elf -c boot.s -o boot.o
+//   ld.lld -T link.ld boot.o kernel.o -o kernel.elf
+//   qemu-system-x86_64 -cpu max -kernel kernel.elf -display none -serial stdio -device isa-debug-exit,iobase=0xf4
+// QEMU then ends with exit code 1, which stands for 0.
+
+const SERIAL: i64 = 0x3F8
+const SCREEN: i64 = 0xB8000
+/// Where the address of the next free memory is kept.
+const NEXT_FREE: i64 = 0x7000
+const MEMORY: i64 = 0x1000000
+
+fn port_out(port: i64, value: i64) { unsafe { asm("out dx, al", rdx = port, rax = value) } }
+fn port_in(port: i64) -> i64 { unsafe { asm("xor eax, eax; in al, dx", rdx = port) -> rax } }
+
+/// What the library would ask Linux for, by number: writing, memory, ending.
+export fn claudium_system(call: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    if call == 1 {
+        unsafe {
+            for byte in view::<u8>(b as ptr, c) {
+                while port_in(SERIAL + 5) & 32 == 0 {}
+                port_out(SERIAL, byte as i64)
+            }
+        }
+        return c
+    }
+    if call == 9 {
+        unsafe {
+            let at = peek::<i64>(NEXT_FREE as ptr)
+            poke(NEXT_FREE as ptr, at + ((b + 4095) & -4096))
+            return at
+        }
+    }
+    if call == 231 {
+        port_out(0xF4, a)
+        unsafe { while true { asm("hlt") } }
+    }
+    -38 // not available
+}
+
+struct Task { name: str, left: i64 }
+
+export fn kernel_main() {
+    unsafe {
+        poke(NEXT_FREE as ptr, MEMORY)
+        for i in 0..80 * 25 { poke((SCREEN + i * 2) as ptr, 0x0F20 as u16) }
+        for i in 0..8 { poke((SCREEN + i * 2) as ptr, "Claudium"[i] as u16 | 0x0F00) }
+    }
+    print("running without an operating system")
+    var tasks = [Task { name: "a", left: 2 }, Task { name: "b", left: 1 }]
+    while len(tasks) > 0 {
+        for mut t in tasks {
+            print("task {t.name}: {t.left} left, {sqrt(t.left as f64):.3}")
+            t.left -= 1
+        }
+        while tasks[len(tasks) - 1].left == 0 {
+            _ = pop(mut tasks)
+            if len(tasks) == 0 { break }
+        }
+    }
+    let xs = list(5, 1.5)
+    print("sum {sum(xs)}")
+    exit(0)
+}

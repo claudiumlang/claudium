@@ -1,0 +1,7 @@
+fn main() {
+    write("no newline")
+    print()
+    exit(7)
+}
+//> no newline
+//exit 7

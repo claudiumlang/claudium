@@ -1,0 +1,522 @@
+// Text as characters instead of bytes. A character here is a code point; what looks
+// like one letter can be several of them, such as `e` and an accent.
+// The tables are from Unicode 16.0.0.
+
+/// The character that starts at this byte, and its number of bytes. Bytes that are
+/// not valid UTF-8 count as U+FFFD, one by one.
+fn __char_at(s: str, at: i64) -> (i64, i64) {
+    let a = s[at] as i64
+    if a < 0x80 { return (a, 1) }
+    let p = __ptr(s) + at
+    let left = len(s) - at
+    if left < 2 { return (0xFFFD, 1) }
+    // Those that go on a character are below 64 with this bit turned over.
+    let b = (__load::<u8>(p, 1) ^ 0x80) as i64
+    if a < 0xE0 { return if a >= 0xC2 && b < 64 { ((a & 31) << 6 | b, 2) } else { (0xFFFD, 1) } }
+    if left < 3 { return (0xFFFD, 1) }
+    let c = (__load::<u8>(p, 2) ^ 0x80) as i64
+    // Not with more bytes than the character needs, half a character, or past the end.
+    if a < 0xF0 {
+        let v = (a & 15) << 12 | b << 6 | c
+        return if (b | c) < 64 && v >= 0x800 && v >> 11 != 0x1B { (v, 3) } else { (0xFFFD, 1) }
+    }
+    if left < 4 { return (0xFFFD, 1) }
+    let d = (__load::<u8>(p, 3) ^ 0x80) as i64
+    let v = (a & 15) << 18 | b << 12 | c << 6 | d
+    if (b | c | d) < 64 && v >= 0x10000 && v <= 0x10FFFF { (v, 4) } else { (0xFFFD, 1) }
+}
+/// Where the first byte from `at` on is that is not ASCII, or the length.
+fn __plain_until(s: str, at: i64) -> i64 {
+    let p = __ptr(s)
+    var i = at
+    while i + 32 <= len(s) {
+        // The highest bit of each byte.
+        let high = __lane_bits(__load::<i8x32>(p + i))
+        if high != 0 { return i + __low_zeros(high) }
+        i += 32
+    }
+    while i < len(s) && __at(s, i) < 0x80 { i += 1 }
+    i
+}
+/// Goes on from `at`, where a character starts, as long as all is valid, 32 bytes at a time.
+/// The last three characters before it have to be valid. Gives where it stopped, which is
+/// the start of a character again, and how many it passed.
+fn __valid_until(s: str, at: i64, end: i64) -> (i64, i64) {
+    let p = __ptr(s)
+    var (i, count) = (at, 0)
+    // With the highest bit turned over, bytes that go on a character are 0 to 0x3F, those
+    // that start one of several bytes are above, and ASCII is below zero.
+    let turn = i8x32(-128)
+    while i < end && i + 32 <= len(s) {
+        let now = __load::<i8x32>(p + i) ^ turn
+        let one = __load::<i8x32>(p + i - 1) ^ turn
+        let two = __load::<i8x32>(p + i - 2) ^ turn
+        let three = __load::<i8x32>(p + i - 3) ^ turn
+        let goes_on = (now > i8x32(-1)) & (i8x32(0x40) > now)
+        // Those must go on that have a start of enough bytes 1, 2 or 3 places before.
+        let must = (one > i8x32(0x3F)) | (two > i8x32(0x5F)) | (three > i8x32(0x6F))
+        // Written with more bytes than needed, half characters, and past the last one:
+        // that shows in the first byte, or in the first two.
+        let bad = (now == i8x32(0x40)) | (now == i8x32(0x41)) | (now > i8x32(0x74)) |
+            (one == i8x32(0x60)) & (i8x32(0x20) > now) | (one == i8x32(0x6D)) & (now > i8x32(0x1F)) |
+            (one == i8x32(0x70)) & (i8x32(0x10) > now) | (one == i8x32(0x74)) & (now > i8x32(0x0F))
+        if __lane_bits((must ^ goes_on) | bad) != 0 { break }
+        count += 32 - count_ones(__lane_bits(goes_on))
+        i += 32
+    }
+    let start = __char_start(s, at, i)
+    (start, count - (start < i) as i64)
+}
+/// Back from `i` to the start of a character that is not complete there, but not before `at`.
+fn __char_start(s: str, at: i64, i: i64) -> i64 {
+    for k in 1..4 {
+        if i - k < at { break }
+        let c = __at(s, i - k)
+        if c >= 0xC0 { return if c >= 0xF0 || c >= 0xE0 && k < 3 || k < 2 { i - k } else { i } }
+        if c < 0x80 { break }
+    }
+    i
+}
+fn is_utf8(s: str) -> bool {
+    var (at, good) = (__plain_until(s, 0), 0)
+    if at >= 3 { good = 3 }
+    while at < len(s) {
+        if good >= 3 && at + 32 <= len(s) {
+            let (next, _) = __valid_until(s, at, len(s))
+            // Too little was passed, so what follows is wrong, or nearly at the end.
+            if next == at { good = 0 }
+            at = next
+            continue
+        }
+        let (_, n) = __char_at(s, at)
+        if n == 1 && __at(s, at) >= 0x80 { return false }
+        at += n
+        good += 1
+    }
+    true
+}
+/// The characters as numbers.
+fn chars(s: str) -> [i64] {
+    var all: [i64] = []
+    var (at, good) = (0, 0)
+    while at < len(s) {
+        if good >= 3 && at + 32 <= len(s) {
+            let (next, more) = __valid_until(s, at, len(s))
+            if next == at { good = 0 }
+            let need = len(all) + more
+            if need > __cap(all) { reserve(mut all, max(need + (len(s) - next >> 2), 2 * __cap(all))) }
+            __push_valid(mut all, __ptr(s) + at, __ptr(s) + next, more)
+            at = next
+            continue
+        }
+        let (c, n) = __char_at(s, at)
+        // As in `char_count`.
+        good = if n == 1 && c >= 0x80 { 0 } else { good + 1 }
+        push(mut all, c)
+        at += n
+    }
+    all
+}
+/// Adds the characters from the address `p` to `end`, which are `count` and known to be
+/// right. There must be room for them.
+fn __push_valid(mut all: [i64], p: i64, end: i64, count: i64) {
+    var (p, to) = (p, __ptr(all) + len(all) * 8)
+    while p < end {
+        let a = __load::<u8>(p) as i64
+        if a < 0x80 {
+            __store(to, a)
+            p += 1
+        } else {
+            let b = __load::<u8>(p, 1) as i64 & 63
+            if a < 0xE0 {
+                __store(to, (a & 31) << 6 | b)
+                p += 2
+            } else {
+                let c = b << 6 | __load::<u8>(p, 2) as i64 & 63
+                if a < 0xF0 {
+                    __store(to, (a & 15) << 12 | c)
+                    p += 3
+                } else {
+                    __store(to, (a & 7) << 18 | c << 6 | __load::<u8>(p, 3) as i64 & 63)
+                    p += 4
+                }
+            }
+        }
+        to += 8
+    }
+    __set_len(all, len(all) + count)
+}
+/// The number of characters in the 1024 bytes at p, or -1 if that takes a closer look. The
+/// one that goes on behind them counts, the one that began before does not. What is before
+/// p has to be right.
+/// Only checks that bytes that go on a character are exactly where one of 2 or 3 bytes
+/// needs them. Then all that can still be wrong with those is the second byte after E0
+/// or ED. Bytes that never start a character count as one each, as they should.
+fn __count_block(p: i64) -> i64 {
+    // Turning the highest bit over makes a signed comparison an unsigned one.
+    let turn = i8x32(-128)
+    var (going, wrong, most, least) = (i8x32(0), i8x32(0), i8x32(0), i8x32(0))
+    for k in 0..32 {
+        let i = p + k * 32
+        let (now, one, two) = (__load::<i8x32>(i), __load::<i8x32>(i - 1), __load::<i8x32>(i - 2))
+        let goes_on = i8x32(-64) > now
+        going -= goes_on
+        // Subtracting without going below zero, which is one instruction, leaves the
+        // highest bit set for C2 and up one place before, or E0 and up two before.
+        let after_one = ((one ^ turn) > i8x32(-63)) & (one - i8x32(0x42))
+        let after_two = ((two ^ turn) > i8x32(-33)) & (two - i8x32(0x60))
+        wrong |= goes_on ^ (after_one | after_two) | (now == i8x32(-19))
+        most = pick_lanes((now ^ turn) > (most ^ turn), now, most)
+        // E0 has become -128.
+        least = pick_lanes(after_two < least, after_two, least)
+    }
+    wrong |= ((most ^ turn) > i8x32(0x6F)) | (least == turn)
+    if __lane_bits(wrong) != 0 { return -1 }
+    var n: u64 = 0
+    for w in 0..4 { n += __load::<u64>(__addr(going) + w * 8) }
+    n = (n & 0x00FF00FF00FF00FF) + (n >> 8 & 0x00FF00FF00FF00FF)
+    1024 - (n * 0x0001000100010001 >> 48) as i64
+}
+fn char_count(s: str) -> i64 {
+    var (at, count, good) = (0, 0, 0)
+    // Up to here `__count_block` is not worth trying.
+    var slow = 0
+    while at < len(s) {
+        if good >= 3 && at + 32 <= len(s) {
+            if at >= slow {
+                let from = at
+                while at + 1024 <= len(s) {
+                    if __at(s, at - 1) < 0x80 {
+                        let plain = __plain_until(s, at)
+                        count += plain - at
+                        at = plain
+                        if at + 1024 > len(s) { break }
+                    }
+                    let n = __count_block(__ptr(s) + at)
+                    if n < 0 { break }
+                    count += n
+                    at += 1024
+                }
+                slow = at + 4096
+                let start = __char_start(s, from, at)
+                count -= (start < at) as i64
+                at = start
+                continue
+            }
+            let (next, more) = __valid_until(s, at, slow)
+            if next == at { good = 0 }
+            at = next
+            count += more
+            continue
+        }
+        let (_, n) = __char_at(s, at)
+        // Wrong bytes count one by one, and nothing may lean on them.
+        good = if n == 1 && __at(s, at) >= 0x80 { 0 } else { good + 1 }
+        at += n
+        count += 1
+    }
+    count
+}
+/// Adds one character. Numbers that are none become U+FFFD.
+fn push_char(mut s: str, c: i64) {
+    let c = if c < 0 || c > 0x10FFFF || c >= 0xD800 && c < 0xE000 { 0xFFFD } else { c }
+    if c < 0x80 {
+        push_byte(mut s, c as u8)
+        return
+    }
+    let n = if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    push_byte(mut s, (0xF00 >> n & 0xFF | c >> 6 * (n - 1)) as u8)
+    for k in n - 2..=0 by -1 { push_byte(mut s, (0x80 | c >> 6 * k & 0x3F) as u8) }
+}
+fn text_of(chars: [i64]) -> str {
+    var s = ""
+    for c in chars { push_char(mut s, c) }
+    s
+}
+
+fn __upper_byte(c: u8) -> u8 { if c >= 'a' && c <= 'z' { c - 32 } else { c } }
+fn __lower_byte(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// Field f of record i in a table: lines of `per` records of `size` digits.
+fn __entry(table: str, per: i64, size: i64, i: i64, f: i64) -> i64 {
+    var n = 0
+    let from = i / per * (per * size + 1) + i % per * size + f * 5
+    for k in from..min(from + 5, len(table)) {
+        let c = table[k]
+        if c == '\n' { break }
+        n = n * 16 + (if c >= 'a' { c - 'a' + 10 } else { c - '0' }) as i64
+    }
+    n
+}
+/// The last record that starts at or before c, or -1.
+fn __record(table: str, per: i64, size: i64, count: i64, c: i64) -> i64 {
+    var (low, high) = (0, count)
+    while low < high {
+        let mid = (low + high) / 2
+        if __entry(table, per, size, mid, 0) <= c { low = mid + 1 } else { high = mid }
+    }
+    low - 1
+}
+fn __other_case(table: str, count: i64, c: i64) -> i64 {
+    let i = __record(table, 5, 16, count, c)
+    if i < 0 || c > __entry(table, 5, 16, i, 1) { return c }
+    // Large and small letters often take turns, so every other one is meant.
+    let step = (table[i / 5 * 81 + i % 5 * 16 + 15] - '0') as i64
+    if (c - __entry(table, 5, 16, i, 0)) % step != 0 { return c }
+    c + __entry(table, 5, 16, i, 2) - 0x80000
+}
+/// Adds this character in the other case. What was looked up is kept in `seen`, as texts
+/// use few different ones: the character, then the result.
+fn __recase(mut out: str, c: i64, mut seen: [u32; 128], table: str, count: i64) {
+    let at = (c & 63) * 2
+    if __at(seen, at) != c as u32 {
+        seen[at] = c as u32
+        seen[at + 1] = __other_case(table, count, c) as u32
+    }
+    push_char(mut out, __at(seen, at + 1) as i64)
+}
+/// In capitals, in any script. `ß` becomes `SS`.
+fn upper_text(s: str) -> str {
+    var out = ""
+    var seen = [0 as u32; 128]
+    var at = 0
+    while at < len(s) {
+        let (c, n) = __char_at(s, at)
+        at += n
+        if c < 0x80 {
+            push_byte(mut out, __upper_byte(c as u8))
+            continue
+        }
+        if __at(seen, (c & 63) * 2) != c as u32 {
+            let i = __record(__SPECIAL, 5, 20, 102, c)
+            if i >= 0 && __entry(__SPECIAL, 5, 20, i, 0) == c {
+                for f in 1..4 {
+                    let x = __entry(__SPECIAL, 5, 20, i, f)
+                    if x != 0 { push_char(mut out, x) }
+                }
+                continue
+            }
+        }
+        __recase(mut out, c, mut seen, __UPPER, 198)
+    }
+    out
+}
+/// In small letters, in any script. A `Σ` always becomes `σ`.
+fn lower_text(s: str) -> str {
+    var out = ""
+    var seen = [0 as u32; 128]
+    var at = 0
+    while at < len(s) {
+        let (c, n) = __char_at(s, at)
+        at += n
+        if c < 0x80 {
+            push_byte(mut out, __lower_byte(c as u8))
+        } else if c == 0x130 {
+            push_str(mut out, "i\xCC\x87")
+        } else {
+            __recase(mut out, c, mut seen, __LOWER, 185)
+        }
+    }
+    out
+}
+/// Whether this character is a letter, in any script.
+fn is_letter(c: i64) -> bool {
+    if c < 0x80 { return c >= 0 && c as u8 is 'a'..='z' | 'A'..='Z' }
+    let i = __record(__LETTERS, 8, 10, 675, c)
+    i >= 0 && c <= __entry(__LETTERS, 8, 10, i, 1)
+}
+
+// First and last character, what to add plus 80000, and the step between them.
+const __UPPER: str = """
+    000b5000b5802e71000e0000f67ffe01000f8000fe7ffe01000ff000ff800791001010012f7ffff2
+    00131001317ff18100133001377ffff20013a001487ffff20014b001777ffff20017a0017e7ffff2
+    0017f0017f7fed410018000180800c3100183001857ffff200188001887ffff10018c0018c7ffff1
+    00192001927ffff1001950019580061100199001997ffff10019a0019a800a310019b0019b8a6411
+    0019e0019e800821001a1001a57ffff2001a8001a87ffff1001ad001ad7ffff1001b0001b07ffff1
+    001b4001b67ffff2001b9001b97ffff1001bd001bd7ffff1001bf001bf800381001c5001c57ffff1
+    001c6001c67fffe1001c8001c87ffff1001c9001c97fffe1001cb001cb7ffff1001cc001cc7fffe1
+    001ce001dc7ffff2001dd001dd7ffb11001df001ef7ffff2001f2001f27ffff1001f3001f37fffe1
+    001f5001f57ffff1001f90021f7ffff200223002337ffff20023c0023c7ffff10023f0024082a3f1
+    00242002427ffff1002470024f7ffff2002500025082a1f1002510025182a1c1002520025282a1e1
+    00253002537ff2e100254002547ff32100256002577ff33100259002597ff3610025b0025b7ff351
+    0025c0025c8a54f100260002607ff33100261002618a54b100263002637ff31100264002648a5671
+    00265002658a528100266002668a544100268002687ff2f100269002697ff2d10026a0026a8a5441
+    0026b0026b829f710026c0026c8a54110026f0026f7ff2d10027100271829fd100272002727ff2b1
+    00275002757ff2a10027d0027d829e7100280002807ff26100282002828a543100283002837ff261
+    00287002878a52a100288002887ff26100289002897ffbb10028a0028b7ff2710028c0028c7ffb91
+    00292002927ff2510029d0029d8a51510029e0029e8a5121003450034580054100371003737ffff2
+    00377003777ffff10037b0037d800821003ac003ac7ffda1003ad003af7ffdb1003b1003c17ffe01
+    003c2003c27ffe11003c3003cb7ffe01003cc003cc7ffc01003cd003ce7ffc11003d0003d07ffc21
+    003d1003d17ffc71003d5003d57ffd11003d6003d67ffca1003d7003d77fff81003d9003ef7ffff2
+    003f0003f07ffaa1003f1003f17ffb01003f2003f2800071003f3003f37ff8c1003f5003f57ffa01
+    003f8003f87ffff1003fb003fb7ffff1004300044f7ffe01004500045f7ffb0100461004817ffff2
+    0048b004bf7ffff2004c2004ce7ffff2004cf004cf7fff11004d10052f7ffff200561005867ffd01
+    010d0010fa80bc01010fd010ff80bc01013f8013fd7fff8101c8001c807e792101c8101c817e7931
+    01c8201c827e79c101c8301c847e79e101c8501c857e79d101c8601c867e7a4101c8701c877e7db1
+    01c8801c88889c2101c8a01c8a7ffff101d7901d7988a04101d7d01d7d80ee6101d8e01d8e88a381
+    01e0101e957ffff201e9b01e9b7ffc5101ea101eff7ffff201f0001f0780008101f1001f15800081
+    01f2001f2780008101f3001f3780008101f4001f4580008101f5101f5780008201f6001f67800081
+    01f7001f718004a101f7201f7580056101f7601f7780064101f7801f7980080101f7a01f7b800701
+    01f7c01f7d8007e101fb001fb180008101fbe01fbe7e3db101fd001fd180008101fe001fe1800081
+    01fe501fe58000710214e0214e7ffe41021700217f7fff0102184021847ffff1024d0024e97ffe61
+    02c3002c5f7ffd0102c6102c617ffff102c6502c657d5d5102c6602c667d5d8102c6802c6c7ffff2
+    02c7302c737ffff102c7602c767ffff102c8102ce37ffff202cec02cee7ffff202cf302cf37ffff1
+    02d0002d257e3a0102d2702d277e3a0102d2d02d2d7e3a010a6410a66d7ffff20a6810a69b7ffff2
+    0a7230a72f7ffff20a7330a76f7ffff20a77a0a77c7ffff20a77f0a7877ffff20a78c0a78c7ffff1
+    0a7910a7937ffff20a7940a7948003010a7970a7a97ffff20a7b50a7c37ffff20a7c80a7ca7ffff2
+    0a7cd0a7cd7ffff10a7d10a7d17ffff10a7d70a7db7ffff20a7f60a7f67ffff10ab530ab537fc601
+    0ab700abbf7683010ff410ff5a7ffe01104281044f7ffd81104d8104fb7ffd8110597105a17ffd91
+    105a3105b17ffd91105b3105b97ffd91105bb105bc7ffd9110cc010cf27ffc0110d7010d857ffe01
+    118c0118df7ffe0116e6016e7f7ffe011e9221e9437ffde1
+    """
+const __LOWER: str = """
+    000c0000d6800201000d8000de800201001000012e80001200132001368000120013900147800012
+    0014a0017680001200178001787ff871001790017d8000120018100181800d210018200184800012
+    0018600186800ce10018700187800011001890018a800cd10018b0018b8000110018e0018e8004f1
+    0018f0018f800ca10019000190800cb100191001918000110019300193800cd10019400194800cf1
+    0019600196800d310019700197800d1100198001988000110019c0019c800d310019d0019d800d51
+    0019f0019f800d61001a0001a4800012001a6001a6800da1001a7001a7800011001a9001a9800da1
+    001ac001ac800011001ae001ae800da1001af001af800011001b1001b2800d91001b3001b5800012
+    001b7001b7800db1001b8001b8800011001bc001bc800011001c4001c4800021001c5001c5800011
+    001c7001c7800021001c8001c8800011001ca001ca800021001cb001db800012001de001ee800012
+    001f1001f1800021001f2001f4800012001f6001f67ff9f1001f7001f77ffc81001f80021e800012
+    00220002207ff7e100222002328000120023a0023a82a2b10023b0023b8000110023d0023d7ff5d1
+    0023e0023e82a281002410024180001100243002437ff3d100244002448004510024500245800471
+    002460024e800012003700037280001200376003768000110037f0037f8007410038600386800261
+    003880038a8002510038c0038c8004010038e0038f8003f100391003a1800201003a3003ab800201
+    003cf003cf800081003d8003ee800012003f4003f47ffc41003f7003f7800011003f9003f97fff91
+    003fa003fa800011003fd003ff7ff7e1004000040f800501004100042f8002010046000480800012
+    0048a004be800012004c0004c08000f1004c1004cd800012004d00052e8000120053100556800301
+    010a0010c581c601010c7010c781c601010cd010cd81c601013a0013ef897d01013f0013f5800081
+    01c8901c8980001101c9001cba7f440101cbd01cbf7f440101e0001e9480001201e9e01e9e7e2411
+    01ea001efe80001201f0801f0f7fff8101f1801f1d7fff8101f2801f2f7fff8101f3801f3f7fff81
+    01f4801f4d7fff8101f5901f5f7fff8201f6801f6f7fff8101f8801f8f7fff8101f9801f9f7fff81
+    01fa801faf7fff8101fb801fb97fff8101fba01fbb7ffb6101fbc01fbc7fff7101fc801fcb7ffaa1
+    01fcc01fcc7fff7101fd801fd97fff8101fda01fdb7ff9c101fe801fe97fff8101fea01feb7ff901
+    01fec01fec7fff9101ff801ff97ff80101ffa01ffb7ff82101ffc01ffc7fff7102126021267e2a31
+    0212a0212a7df4110212b0212b7dfba102132021328001c1021600216f8001010218302183800011
+    024b6024cf8001a102c0002c2f80030102c6002c6080001102c6202c627d609102c6302c637f11a1
+    02c6402c647d619102c6702c6b80001202c6d02c6d7d5e4102c6e02c6e7d603102c6f02c6f7d5e11
+    02c7002c707d5e2102c7202c7280001102c7502c7580001102c7e02c7f7d5c1102c8002ce2800012
+    02ceb02ced80001202cf202cf28000110a6400a66c8000120a6800a69a8000120a7220a72e800012
+    0a7320a76e8000120a7790a77b8000120a77d0a77d775fc10a77e0a7868000120a78b0a78b800011
+    0a78d0a78d75ad810a7900a7928000120a7960a7a88000120a7aa0a7aa75abc10a7ab0a7ab75ab11
+    0a7ac0a7ac75ab510a7ad0a7ad75abf10a7ae0a7ae75abc10a7b00a7b075aee10a7b10a7b175ad61
+    0a7b20a7b275aeb10a7b30a7b3803a010a7b40a7c28000120a7c40a7c47ffd010a7c50a7c575abd1
+    0a7c60a7c6775c810a7c70a7c98000120a7cb0a7cb75a9910a7cc0a7cc8000110a7d00a7d0800011
+    0a7d60a7da8000120a7dc0a7dc759bf10a7f50a7f58000110ff210ff3a8002011040010427800281
+    104b0104d3800281105701057a8002711057c1058a8002711058c105928002711059410595800271
+    10c8010cb280040110d5010d65800201118a0118bf80020116e4016e5f8002011e9001e921800221
+    """
+// A character, and the ones it becomes.
+const __SPECIAL: str = """
+    000df00053000530000000149002bc0004e00000001f00004a0030c0000000390003990030800301003b0003a50030800301
+    0058700535005520000001e9600048003310000001e9700054003080000001e98000570030a0000001e99000590030a00000
+    01e9a00041002be0000001f50003a5003130000001f52003a5003130030001f54003a5003130030101f56003a50031300342
+    01f8001f08003990000001f8101f09003990000001f8201f0a003990000001f8301f0b003990000001f8401f0c0039900000
+    01f8501f0d003990000001f8601f0e003990000001f8701f0f003990000001f8801f08003990000001f8901f090039900000
+    01f8a01f0a003990000001f8b01f0b003990000001f8c01f0c003990000001f8d01f0d003990000001f8e01f0e0039900000
+    01f8f01f0f003990000001f9001f28003990000001f9101f29003990000001f9201f2a003990000001f9301f2b0039900000
+    01f9401f2c003990000001f9501f2d003990000001f9601f2e003990000001f9701f2f003990000001f9801f280039900000
+    01f9901f29003990000001f9a01f2a003990000001f9b01f2b003990000001f9c01f2c003990000001f9d01f2d0039900000
+    01f9e01f2e003990000001f9f01f2f003990000001fa001f68003990000001fa101f69003990000001fa201f6a0039900000
+    01fa301f6b003990000001fa401f6c003990000001fa501f6d003990000001fa601f6e003990000001fa701f6f0039900000
+    01fa801f68003990000001fa901f69003990000001faa01f6a003990000001fab01f6b003990000001fac01f6c0039900000
+    01fad01f6d003990000001fae01f6e003990000001faf01f6f003990000001fb201fba003990000001fb3003910039900000
+    01fb400386003990000001fb600391003420000001fb700391003420039901fbc00391003990000001fc201fca0039900000
+    01fc300397003990000001fc400389003990000001fc600397003420000001fc700397003420039901fcc003970039900000
+    01fd200399003080030001fd300399003080030101fd600399003420000001fd700399003080034201fe2003a50030800300
+    01fe3003a5003080030101fe4003a1003130000001fe6003a5003420000001fe7003a5003080034201ff201ffa0039900000
+    01ff3003a9003990000001ff40038f003990000001ff6003a9003420000001ff7003a9003420039901ffc003a90039900000
+    0fb000004600046000000fb010004600049000000fb02000460004c000000fb030004600046000490fb0400046000460004c
+    0fb050005300054000000fb060005300054000000fb130054400546000000fb140054400535000000fb15005440053b00000
+    0fb160054e00546000000fb17005440053d00000
+    """
+// First and last character.
+const __LETTERS: str = """
+    000aa000aa000b5000b5000ba000ba000c0000d6000d8000f6000f8002c1002c6002d1002e0002e4
+    002ec002ec002ee002ee003700037400376003770037a0037d0037f0037f0038600386003880038a
+    0038c0038c0038e003a1003a3003f5003f7004810048a0052f005310055600559005590056000588
+    005d0005ea005ef005f2006200064a0066e0066f00671006d3006d5006d5006e5006e6006ee006ef
+    006fa006fc006ff006ff0071000710007120072f0074d007a5007b1007b1007ca007ea007f4007f5
+    007fa007fa00800008150081a0081a008240082400828008280084000858008600086a0087000887
+    008890088e008a0008c900904009390093d0093d009500095000958009610097100980009850098c
+    0098f0099000993009a8009aa009b0009b2009b2009b6009b9009bd009bd009ce009ce009dc009dd
+    009df009e1009f0009f1009fc009fc00a0500a0a00a0f00a1000a1300a2800a2a00a3000a3200a33
+    00a3500a3600a3800a3900a5900a5c00a5e00a5e00a7200a7400a8500a8d00a8f00a9100a9300aa8
+    00aaa00ab000ab200ab300ab500ab900abd00abd00ad000ad000ae000ae100af900af900b0500b0c
+    00b0f00b1000b1300b2800b2a00b3000b3200b3300b3500b3900b3d00b3d00b5c00b5d00b5f00b61
+    00b7100b7100b8300b8300b8500b8a00b8e00b9000b9200b9500b9900b9a00b9c00b9c00b9e00b9f
+    00ba300ba400ba800baa00bae00bb900bd000bd000c0500c0c00c0e00c1000c1200c2800c2a00c39
+    00c3d00c3d00c5800c5a00c5d00c5d00c6000c6100c8000c8000c8500c8c00c8e00c9000c9200ca8
+    00caa00cb300cb500cb900cbd00cbd00cdd00cde00ce000ce100cf100cf200d0400d0c00d0e00d10
+    00d1200d3a00d3d00d3d00d4e00d4e00d5400d5600d5f00d6100d7a00d7f00d8500d9600d9a00db1
+    00db300dbb00dbd00dbd00dc000dc600e0100e3000e3200e3300e4000e4600e8100e8200e8400e84
+    00e8600e8a00e8c00ea300ea500ea500ea700eb000eb200eb300ebd00ebd00ec000ec400ec600ec6
+    00edc00edf00f0000f0000f4000f4700f4900f6c00f8800f8c010000102a0103f0103f0105001055
+    0105a0105d010610106101065010660106e0107001075010810108e0108e010a0010c5010c7010c7
+    010cd010cd010d0010fa010fc012480124a0124d012500125601258012580125a0125d0126001288
+    0128a0128d01290012b0012b2012b5012b8012be012c0012c0012c2012c5012c8012d6012d801310
+    0131201315013180135a013800138f013a0013f5013f8013fd014010166c0166f0167f016810169a
+    016a0016ea016f1016f801700017110171f017310174001751017600176c0176e0177001780017b3
+    017d7017d7017dc017dc0182001878018800188401887018a8018aa018aa018b0018f5019000191e
+    019500196d019700197401980019ab019b0019c901a0001a1601a2001a5401aa701aa701b0501b33
+    01b4501b4c01b8301ba001bae01baf01bba01be501c0001c2301c4d01c4f01c5a01c7d01c8001c8a
+    01c9001cba01cbd01cbf01ce901cec01cee01cf301cf501cf601cfa01cfa01d0001dbf01e0001f15
+    01f1801f1d01f2001f4501f4801f4d01f5001f5701f5901f5901f5b01f5b01f5d01f5d01f5f01f7d
+    01f8001fb401fb601fbc01fbe01fbe01fc201fc401fc601fcc01fd001fd301fd601fdb01fe001fec
+    01ff201ff401ff601ffc02071020710207f0207f020900209c021020210202107021070210a02113
+    0211502115021190211d0212402124021260212602128021280212a0212d0212f021390213c0213f
+    02145021490214e0214e021830218402c0002ce402ceb02cee02cf202cf302d0002d2502d2702d27
+    02d2d02d2d02d3002d6702d6f02d6f02d8002d9602da002da602da802dae02db002db602db802dbe
+    02dc002dc602dc802dce02dd002dd602dd802dde02e2f02e2f030050300603031030350303b0303c
+    03041030960309d0309f030a1030fa030fc030ff031050312f031310318e031a0031bf031f0031ff
+    0340004dbf04e000a48c0a4d00a4fd0a5000a60c0a6100a61f0a62a0a62b0a6400a66e0a67f0a69d
+    0a6a00a6e50a7170a71f0a7220a7880a78b0a7cd0a7d00a7d10a7d30a7d30a7d50a7dc0a7f20a801
+    0a8030a8050a8070a80a0a80c0a8220a8400a8730a8820a8b30a8f20a8f70a8fb0a8fb0a8fd0a8fe
+    0a90a0a9250a9300a9460a9600a97c0a9840a9b20a9cf0a9cf0a9e00a9e40a9e60a9ef0a9fa0a9fe
+    0aa000aa280aa400aa420aa440aa4b0aa600aa760aa7a0aa7a0aa7e0aaaf0aab10aab10aab50aab6
+    0aab90aabd0aac00aac00aac20aac20aadb0aadd0aae00aaea0aaf20aaf40ab010ab060ab090ab0e
+    0ab110ab160ab200ab260ab280ab2e0ab300ab5a0ab5c0ab690ab700abe20ac000d7a30d7b00d7c6
+    0d7cb0d7fb0f9000fa6d0fa700fad90fb000fb060fb130fb170fb1d0fb1d0fb1f0fb280fb2a0fb36
+    0fb380fb3c0fb3e0fb3e0fb400fb410fb430fb440fb460fbb10fbd30fd3d0fd500fd8f0fd920fdc7
+    0fdf00fdfb0fe700fe740fe760fefc0ff210ff3a0ff410ff5a0ff660ffbe0ffc20ffc70ffca0ffcf
+    0ffd20ffd70ffda0ffdc100001000b1000d10026100281003a1003c1003d1003f1004d100501005d
+    10080100fa102801029c102a0102d0103001031f1032d1034010342103491035010375103801039d
+    103a0103c3103c8103cf104001049d104b0104d3104d8104fb10500105271053010563105701057a
+    1057c1058a1058c10592105941059510597105a1105a3105b1105b3105b9105bb105bc105c0105f3
+    106001073610740107551076010767107801078510787107b0107b2107ba10800108051080810808
+    1080a1083510837108381083c1083c1083f108551086010876108801089e108e0108f2108f4108f5
+    1090010915109201093910980109b7109be109bf10a0010a0010a1010a1310a1510a1710a1910a35
+    10a6010a7c10a8010a9c10ac010ac710ac910ae410b0010b3510b4010b5510b6010b7210b8010b91
+    10c0010c4810c8010cb210cc010cf210d0010d2310d4a10d6510d6f10d8510e8010ea910eb010eb1
+    10ec210ec410f0010f1c10f2710f2710f3010f4510f7010f8110fb010fc410fe010ff61100311037
+    1107111072110751107511083110af110d0110e81110311126111441114411147111471115011172
+    111761117611183111b2111c1111c4111da111da111dc111dc1120011211112131122b1123f11240
+    112801128611288112881128a1128d1128f1129d1129f112a8112b0112de113051130c1130f11310
+    11313113281132a11330113321133311335113391133d1133d11350113501135d113611138011389
+    1138b1138b1138e1138e11390113b5113b7113b7113d1113d1113d3113d31140011434114471144a
+    1145f1146111480114af114c4114c5114c7114c711580115ae115d8115db116001162f1164411644
+    11680116aa116b8116b8117001171a1174011746118001182b118a0118df118ff119061190911909
+    1190c119131191511916119181192f1193f1193f1194111941119a0119a7119aa119d0119e1119e1
+    119e3119e311a0011a0011a0b11a3211a3a11a3a11a5011a5011a5c11a8911a9d11a9d11ab011af8
+    11bc011be011c0011c0811c0a11c2e11c4011c4011c7211c8f11d0011d0611d0811d0911d0b11d30
+    11d4611d4611d6011d6511d6711d6811d6a11d8911d9811d9811ee011ef211f0211f0211f0411f10
+    11f1211f3311fb011fb01200012399124801254312f9012ff0130001342f134411344613460143fa
+    1440014646161001611d1680016a3816a4016a5e16a7016abe16ad016aed16b0016b2f16b4016b43
+    16b6316b7716b7d16b8f16d4016d6c16e4016e7f16f0016f4a16f5016f5016f9316f9f16fe016fe1
+    16fe316fe317000187f71880018cd518cff18d081aff01aff31aff51affb1affd1affe1b0001b122
+    1b1321b1321b1501b1521b1551b1551b1641b1671b1701b2fb1bc001bc6a1bc701bc7c1bc801bc88
+    1bc901bc991d4001d4541d4561d49c1d49e1d49f1d4a21d4a21d4a51d4a61d4a91d4ac1d4ae1d4b9
+    1d4bb1d4bb1d4bd1d4c31d4c51d5051d5071d50a1d50d1d5141d5161d51c1d51e1d5391d53b1d53e
+    1d5401d5441d5461d5461d54a1d5501d5521d6a51d6a81d6c01d6c21d6da1d6dc1d6fa1d6fc1d714
+    1d7161d7341d7361d74e1d7501d76e1d7701d7881d78a1d7a81d7aa1d7c21d7c41d7cb1df001df1e
+    1df251df2a1e0301e06d1e1001e12c1e1371e13d1e14e1e14e1e2901e2ad1e2c01e2eb1e4d01e4eb
+    1e5d01e5ed1e5f01e5f01e7e01e7e61e7e81e7eb1e7ed1e7ee1e7f01e7fe1e8001e8c41e9001e943
+    1e94b1e94b1ee001ee031ee051ee1f1ee211ee221ee241ee241ee271ee271ee291ee321ee341ee37
+    1ee391ee391ee3b1ee3b1ee421ee421ee471ee471ee491ee491ee4b1ee4b1ee4d1ee4f1ee511ee52
+    1ee541ee541ee571ee571ee591ee591ee5b1ee5b1ee5d1ee5d1ee5f1ee5f1ee611ee621ee641ee64
+    1ee671ee6a1ee6c1ee721ee741ee771ee791ee7c1ee7e1ee7e1ee801ee891ee8b1ee9b1eea11eea3
+    1eea51eea91eeab1eebb200002a6df2a7002b7392b7402b81d2b8202cea12ceb02ebe02ebf02ee5d
+    2f8002fa1d300003134a31350323af
+    """

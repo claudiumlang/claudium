@@ -1,0 +1,84 @@
+//skip wasm
+// Lists around the sizes where their memory is handled differently: 64 KB, 256 KB, 1 MB,
+// 2 MB and 32 MB, again and again, and `push` where it grows a list.
+import "std/text"
+
+struct Named { name: str, at: i64 }
+struct Point { x: i64, y: f64 }
+
+fn check(yes: bool, what: str) { if !yes { panic("wrong: {what}") } }
+fn next(mut x: u64) -> u64 {
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    x
+}
+/// Filled one by one and checked, so blocks that share memory or lose some would show.
+fn filled(n: i64, from: i64) -> [i64] {
+    var xs: [i64] = []
+    for i in 0..n { push(mut xs, from + i * 3) }
+    xs
+}
+fn right(xs: [i64], n: i64, from: i64) -> bool {
+    if len(xs) != n { return false }
+    for i, x in xs { if x != from + i * 3 { return false } }
+    true
+}
+/// One digit after the other, for up to 18 of them.
+fn slow_number(s: str) -> Option<i64> {
+    var (v, digits) = (0, 0)
+    for i, c in s {
+        if i == 0 && (c == '-' || c == '+') { continue }
+        if c < '0' || c > '9' { return None }
+        v = v * 10 + (c - '0') as i64
+        digits += 1
+    }
+    if digits == 0 { return None }
+    Some(if s[0] == '-' { -v } else { v })
+}
+
+fn main() {
+    // Two blocks at a time are freed often enough that some become one big page.
+    for round in 0..150 {
+        let a = filled(40000, round)
+        let b = filled(100000 + round, -round)
+        check(right(a, 40000, round) && right(b, 100000 + round, -round), "again and again")
+    }
+    for n in [8191, 8192, 8193, 32769, 131071, 131073, 262145, 4194305] {
+        let a = filled(n, 1)
+        var b = copy(a)
+        check(right(a, n, 1) && b == a, "size {n}")
+        clear(mut b)
+        for i in 0..n { push(mut b, 1 + i * 3) }
+        check(right(b, n, 1), "filled again {n}")
+    }
+
+    // Lists that own nothing yet, and items that own something.
+    var part = [2, 3, 4]
+    push(mut part, 9)
+    var word = "abc"
+    for i in 0..20 { push_byte(mut word, 'd' + i as u8) }
+    print("{part} {word}")
+    var all: [Named] = []
+    for round in 0..3 {
+        clear(mut all)
+        check(len(all) == 0, "clear")
+        for i in 0..5000 { push(mut all, Named { name: "n{i}", at: i }) }
+        for i, n in all { check(n.name == "n{i}" && n.at == i, "named") }
+    }
+    var columns: soa [Point] = []
+    for i in 0..3000 { push(mut columns, Point { x: i, y: i as f64 }) }
+    check(columns[2999].x == 2999 && columns[1024].y == 1024.0, "columns")
+
+    // Short numbers take a way of their own.
+    var x: u64 = 88172645463325252
+    let letters = "0123456789-+/: "
+    for _ in 0..30000 {
+        var s = ""
+        for _ in 0..next(mut x) % 10 { push_byte(mut s, letters[(next(mut x) >> 7) as i64 & 0x7FFFFFFF % 15 % (if next(mut x) & 7 == 0 { 15 } else { 10 })]) }
+        check(parse_int(s) == slow_number(s), "the number '{s}'")
+    }
+    print("done")
+}
+//> [2, 3, 4, 9] abcdefghijklmnopqrstuvw
+//> done

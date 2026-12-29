@@ -1,0 +1,54 @@
+// Types into a console of its own and reads it back, on Windows.
+//> 8 bytes: häß é
+//> 6 bytes: 漢字
+//> 11 bytes: 😀 smile!
+//> 5000 bytes
+//> end
+import "std/io"
+import "std/text"
+import "std/unicode"
+extern "kernel32" {
+    fn FreeConsole() -> i32
+    fn AllocConsole() -> i32
+    fn CreateFileW(name: [u16], access: u32, share: i32, security: ptr, how: i32, flags: i32, like: ptr) -> ptr
+    fn GetStdHandle(which: i32) -> ptr
+    fn SetStdHandle(which: i32, handle: ptr) -> i32
+    fn WriteConsoleInputW(handle: ptr, event: Key, n: i32, mut done: i32) -> i32
+}
+/// One key goes down.
+struct Key { kind: i32, down: i32, times: u16, key: u16, scan: u16, letter: u16, held: i32 }
+fn press(to: ptr, letter: i64) {
+    let key = Key { kind: 1, down: 1, times: 1, key: if letter == 13 { 13 } else { 0 }, scan: 0, letter: letter as u16, held: 0 }
+    var done = 0 as i32
+    assert(WriteConsoleInputW(to, key, 1, mut done) != 0)
+}
+fn typed(to: ptr, text: str) {
+    for c in chars(text) {
+        let c = c as i64
+        if c >= 0x10000 {
+            press(to, 0xD800 + (c - 0x10000 >> 10))
+            press(to, 0xDC00 + (c - 0x10000 & 1023))
+        } else { press(to, c) }
+    }
+    press(to, 13)
+}
+fn main() {
+    // What this prints still goes to where it went before.
+    let (out, errors) = (GetStdHandle(-11), GetStdHandle(-12))
+    _ = FreeConsole()
+    assert(AllocConsole() != 0)
+    assert(SetStdHandle(-11, out) != 0 && SetStdHandle(-12, errors) != 0)
+    // CONIN$
+    let to = CreateFileW([67, 79, 78, 73, 78, 36, 0], 0xC0000000, 3, null, 3, 0, null)
+    assert(SetStdHandle(-10, to) != 0)
+    for line in ["häß é", "漢字", "😀 smile!"] {
+        typed(to, line)
+        let got = unwrap(read_line())
+        print("{len(got)} bytes: {got}")
+    }
+    // More than is asked for in one go.
+    typed(to, repeat("é", 2500))
+    print("{len(unwrap(read_line()))} bytes")
+    typed(to, "\x1A")
+    if read_line() is None { print("end") }
+}

@@ -1,0 +1,60 @@
+//skip wasm
+import "std/net"
+import "std/io"
+import "std/thread"
+
+fn echo(l: Listener) {
+    var (c, from) = unwrap(accept(l))
+    assert(from == "127.0.0.1" || from == "::1" || from == "::ffff:127.0.0.1")
+    while next_line(mut c) is Ok(Some(line)) { _ = write_text(mut c, "<{line}>\n") }
+}
+fn main() {
+    let l = unwrap(listen("127.0.0.1", 0))
+    let port = port_of(l)
+    let t = spawn(fn() {
+        echo(l)
+        // One that is silent, and one that hangs up at once.
+        let quiet = unwrap(accept(l))
+        let gone = unwrap(accept(l))
+        drop(gone)
+        sleep_until_closed(quiet)
+        0
+    })
+    var c = unwrap(connect("127.0.0.1", port, 5.0))
+    _ = unwrap(write_text(mut c, "one\ntwo\r\nthree"))
+    end_writing(mut c)
+    print("{next_line(mut c)} {read_rest(mut c)} {read_some(mut c, 9)}")
+    //> Ok(Some("<one>")) Ok("<two>\n<three>\n") Ok("")
+
+    var q = unwrap(connect("localhost", port, 5.0))
+    wait_at_most(mut q, 0.05)
+    print(read_some(mut q, 10))
+    //> Err("it took too long")
+    var g = unwrap(connect("127.0.0.1", port, 5.0))
+    assert(read_some(mut g, 10) is Ok(""))
+    // Writing to it must give an error, not end the program.
+    var failed = false
+    while !failed { failed = write_text(mut g, "more") is Err(_) }
+    drop(q)
+    _ = wait(t)
+    print("{connect("127.0.0.1", port, 1.0) is Err(_)} {connect("127.0.0.1", 65536, 1.0) is Err(_)} {listen("nonsense", 0) is Err(_)}")
+    //> true true true
+
+    let (a, b) = (unwrap(open_udp("127.0.0.1", 0)), unwrap(open_udp("127.0.0.1", 0)))
+    print(send_to(a, "ping\0", "127.0.0.1", udp_port(b)))
+    //> Ok(5)
+    let (data, from, back) = unwrap(receive_from(b, 5.0))
+    print("{data == "ping\0"} {from} {back == udp_port(a)} {receive_from(b, 0.02)} {send_to(a, "x", "localhost", 1)}")
+    //> true 127.0.0.1 true Err("it took too long") Err("localhost is not an address")
+
+    for good in ["1.2.3.4", "255.255.255.255", "::", "::1", "1::", "2001:DB8:0:0:1:0:0:1", "1:2:3:4:5:6:7:8", "::ffff:1.2.3.4", "0:0:1:0:0:0:0:0", "1:0:2:3:4:5:6:7"] { write("{unwrap(addresses(good))[0]} ") }
+    print("|")
+    //> 1.2.3.4 255.255.255.255 :: ::1 1:: 2001:db8::1:0:0:1 1:2:3:4:5:6:7:8 ::ffff:102:304 0:0:1:: 1:0:2:3:4:5:6:7 |
+    for bad in ["", ".", "a..b", "a b", "1.2.3.4.", ":", ":::", "1::2::3", "1:2", "12345::", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7:8::", "::1.2.3", "a\0b"] {
+        if !(listen(bad, 0) is Err(_)) { panic("accepted {bad}") }
+    }
+}
+fn sleep_until_closed(move pair: (Stream, str)) {
+    var (s, _) = pair
+    assert(read_some(mut s, 1) is Ok(""))
+}

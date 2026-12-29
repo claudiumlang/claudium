@@ -1,0 +1,123 @@
+// Many small measurements, the same in both languages; see run.sh.
+import "std/time"
+import "std/text"
+import "std/map"
+import "std/set"
+import "std/sorted"
+import "std/queue"
+import "std/math"
+import "std/unicode"
+import "std/io"
+fn measure(name: str, work: fn() -> i64) {
+    let only = args()
+    if len(only) > 0 && len(only[0]) > 0 && !has(name, only[0]) { return }
+    var best = 1.0e9
+    var spent = 0.0
+    var sum = 0
+    var runs = 0
+    while runs < 3 || spent < 0.12 && runs < 1000 {
+        let t = now()
+        sum = work()
+        let d = now() - t
+        best = min(best, d)
+        spent += d
+        runs += 1
+    }
+    print("{name}\t{best * 1.0e6:.2}\t{sum}")
+}
+fn next(mut x: u64) -> u64 {
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    x
+}
+import "std/thread"
+import "std/process"
+import "std/random"
+fn sf(xs: [f64], f: fn(f64) -> f64) -> i64 { var s = 0.0; for v in xs { s += f(v) }; (s * 1000.0) as i64 }
+fn main() {
+    var x: u64 = 88172645463325252
+    var nums: [i64] = []
+    for _ in 0..100000 { push(mut nums, (next(mut x) >> 1) as i64) }
+    var small: [i64] = []
+    for v in nums { push(mut small, v % 1000) }
+    var fs: [f64] = []
+    for v in nums { push(mut fs, (v % 1000003) as f64 / 1000.0) }
+    var text = ""
+    for v in small { text += "word{v} "; if v % 10 == 0 { text += "\n" } }
+    var mixed = ""
+    for v in small { if v % 5 == 0 { mixed += "é" } else if v % 7 == 0 { mixed += "日" } else { push_byte(mut mixed, 'a' + (v % 26) as u8) } }
+    var ints: [str] = []
+    for v in nums { push(mut ints, "{v}") }
+    var ismall: [str] = []
+    for v in small { push(mut ismall, "{v}") }
+    var floats: [str] = []
+    for v in fs[..20000] { push(mut floats, "{v}") }
+    var u: [f64] = []
+    for v in fs { push(mut u, v / 1000.1) }
+
+    measure("text append bytes", fn() { var s = ""; for i in 0..100000 { push_byte(mut s, 'a') }; len(s) })
+    measure("text append str", fn() { var s = ""; for i in 0..100000 { push_str(mut s, "hello") }; len(s) })
+    measure("text concat 3", fn() { var n = 0; let a = "alpha"; let b = "beta"; for i in 0..50000 { let c = a + "-" + b; n += len(c) }; n })
+    measure("text copy", fn() { var n = 0; for s in ints { let c = copy(s); n += len(c) }; n })
+    measure("text count byte", fn() { var n = 0; for c in text { if c == 'w' { n += 1 } }; n })
+    measure("text find word", fn() { if find(text, "word1000") is None { 1 } else { 0 } })
+    measure("text find rare byte", fn() { if has(text, "#") { 1 } else { 0 } })
+    measure("text find common start", fn() { if has(text, "word99x") { 1 } else { 0 } })
+    measure("text split", fn() { len(split(text, " ")) })
+    measure("text words", fn() { len(words(text)) })
+    measure("text lines", fn() { len(lines(text)) })
+    measure("text join", fn() { len(join(ints, ", ")) })
+    measure("text replace", fn() { len(replace_all(text, "word1", "W")) })
+    measure("text upper", fn() { len(upper(text)) })
+    measure("text trim", fn() { var n = 0; for s in ints { n += len(trim(s)) }; n })
+    measure("text repeat", fn() { len(repeat("abc", 100000)) })
+    measure("text starts_with", fn() { var n = 0; for s in ints { if starts_with(s, "12") { n += 1 } }; n })
+    measure("text equal", fn() { var n = 0; for i in 1..len(ints) { if ints[i] == ints[i - 1] { n += 1 } }; n })
+    measure("text less", fn() { var n = 0; for i in 1..len(ints) { if ints[i] < ints[i - 1] { n += 1 } }; n })
+    measure("num parse int", fn() { var n = 0; for s in ints { n ^= unwrap(parse_int(s)) }; n })
+    measure("num parse int small", fn() { var n = 0; for s in ismall { n += unwrap(parse_int(s)) }; n })
+    measure("num parse float", fn() { var n = 0.0; for s in floats { n += unwrap(parse_float(s)) }; n as i64 })
+    measure("num format int", fn() { var n = 0; for v in nums { n += len("{v}") }; n })
+    measure("num format small", fn() { var n = 0; for v in small { n += len("{v}") }; n })
+    measure("num format float", fn() { var n = 0; for v in fs[..20000] { n += len("{v}") }; n })
+    measure("num format float full", fn() { var n = 0; for v in u[..20000] { n += len("{v}") }; n })
+    measure("num format fixed", fn() { var n = 0; for v in fs[..20000] { n += len("{v:.2}") }; n })
+    measure("num format hex", fn() { var n = 0; for v in nums { n += len("{v:x}") }; n })
+    measure("num format several", fn() { var n = 0; for v in small { n += len("a {v} b {v + 1} c {v:>8}") }; n })
+    measure("uni chars", fn() { var n = 0; for c in chars(mixed) { n += c }; n })
+    measure("uni count", fn() { char_count(mixed) })
+    measure("uni valid", fn() { if is_utf8(mixed) { 1 } else { 0 } })
+    measure("uni valid ascii", fn() { if is_utf8(text) { 1 } else { 0 } })
+    measure("uni upper", fn() { len(upper_text(mixed)) })
+    measure("math sin", fn() { sf(fs, sin) })
+    measure("math cos", fn() { sf(fs, cos) })
+    measure("math tan", fn() { sf(fs, tan) })
+    measure("math asin", fn() { sf(u, asin) })
+    measure("math acos", fn() { sf(u, acos) })
+    measure("math atan", fn() { sf(fs, atan) })
+    measure("math exp", fn() { sf(u, exp) })
+    measure("math ln", fn() { sf(u, fn(v) { ln(v + 0.1) }) })
+    measure("math log2", fn() { sf(u, fn(v) { log2(v + 0.1) }) })
+    measure("math log10", fn() { sf(u, fn(v) { log10(v + 0.1) }) })
+    measure("math pow", fn() { sf(u, fn(v) { pow(v + 1.0, 2.7) }) })
+    measure("math hypot", fn() { sf(fs, fn(v) { hypot(v, 3.0) }) })
+    measure("math atan2", fn() { sf(fs, fn(v) { atan2(v, 3.0) }) })
+    measure("math sqrt floor", fn() { sf(fs, fn(v) { floor(sqrt(v)) }) })
+    measure("math round", fn() { sf(fs, fn(v) { round(v) }) })
+    measure("math float to int", fn() { var n = 0; for v in fs { n += v as i64 }; n })
+    measure("math f64 min max", fn() { var (a, b) = (1.0e9, 0.0); for v in fs { a = min(a, v); b = max(b, v) }; (a + b) as i64 })
+    measure("math clamp", fn() { var n = 0; for v in small { n += clamp(v, 100, 900) }; n })
+    let path = "data.tmp"
+    _ = write_file(path, text)
+    measure("file write 1 MB", fn() { unwrap(write_file(path + "2", text)) })
+    measure("file read 1 MB", fn() { len(unwrap(read_file(path))) })
+    measure("file read lines", fn() { var f = unwrap(open_file(path)); var n = 0; while unwrap(next_line(mut f)) is Some(l) { n += len(l) }; n })
+    measure("file many opens", fn() { var n = 0; for _ in 0..300 { n += len(unwrap(read_file("/proc/self/comm"))) }; if n > 0 { 1 } else { 0 } })
+    measure("thread spawn wait", fn() { var n = 0; for i in 0..100 { n += wait(spawn(fn() { i })) }; n })
+    measure("thread 8 at once", fn() { var ts: [Thread<i64>] = []; for i in 0..8 { push(mut ts, spawn(fn() { var s = 0; for k in 0..100000 { s ^= k * i }; s })) }; var n = 0; while pop(mut ts) is Some(t) { n += wait(t) }; n })
+    measure("thread channel", fn() { let c: Channel<i64> = channel(); let d = copy(c); let t = spawn(fn() { for i in 0..50000 { _ = send(d, i) }; close(d) }); var n = 0; while receive(c) is Some(v) { n += v }; wait(t); n })
+    measure("thread lock alone", fn() { let s = share(0); for i in 0..100000 { with(s, fn(mut v) { v += i }) }; value_of(s) })
+    measure("thread lock 4", fn() { let s = share(0); var ts: [Thread<i64>] = []; for i in 0..4 { let q = copy(s); push(mut ts, spawn(fn() { for k in 0..20000 { with(q, fn(mut v) { v += k }) }; 0 })) }; while pop(mut ts) is Some(t) { _ = wait(t) }; value_of(s) })
+    measure("process run", fn() { len(unwrap(run("/usr/bin/true", [])).out) })
+}

@@ -1,0 +1,63 @@
+//skip wasm
+// What once went wrong at the edges of the library and the language.
+import "std/date"
+import "std/files"
+import "std/io"
+import "std/net"
+import "std/process"
+import "std/random"
+import "std/text"
+
+union Bits { f: f32, u: u32 }
+/// Storing one field changes the other, also where the compiler cannot see that i is j.
+fn swap_in(mut us: [Bits], i: i64, j: i64) -> i64 {
+    unsafe {
+        let x = us[j].u as i64
+        us[i].f = 2.0
+        x * 10000000000 + us[j].u as i64
+    }
+}
+fn main() {
+    var us: [Bits] = []
+    for _ in 0..4 { push(mut us, Bits { u: 7 }) }
+    let one = len(args()) - 1
+    print("{swap_in(mut us, one, 2 * one - 1)}")
+    //> 71073741824
+
+    print("{find_from("abc", "c", 9223372036854775807)} {find_from("abc", "", 3)}")
+    //> None Some(3)
+    let none: Option < i64 >= None
+    let some: Option < Option < i64 >>= Some(None)
+    print("{none} {some}")
+    //> None Some(None)
+
+    print("{1.45:.1} {8.35:.1} {0.125:.2} {2.5:.0} {fixed(1e15, 3)} {fixed(-0.5, 0)} {fixed(1e22, 1)}")
+    //> 1.4 8.3 0.12 2 1000000000000000.000 0 10000000000000000000000.0
+
+    var r = rng(7)
+    let low = -9223372036854775807 - 1
+    var (below_zero, all) = (0, 0)
+    for _ in 0..1000 {
+        if between(mut r, low, 9223372036854775807) < 0 { below_zero += 1 }
+        all |= 1 << between(mut r, -1, 2) + 1
+    }
+    print("{below_zero > 400 && below_zero < 600} {all}")
+    //> true 15
+
+    print("{zone_offset("../../../dev/zero", 0)} {zone_offset("/etc/localtime", 0)} {zone_offset("CET-1CEST,M3.5.0,M10.5.0/3", 1700000000)}")
+    //> None None Some(3600)
+    print(addresses("LOCALHOST.").is_ok())
+    //> true
+
+    let folder = unwrap(temp_folder())
+    _ = write_file("{folder}/a", "text")
+    _ = make_folder("{folder}/in")
+    _ = write_file("{folder}/in/b", "")
+    print("{copy_file("{folder}/a", "{folder}/c")} {read_file("{folder}/c")} {len(unwrap(walk(folder)))}")
+    //> Ok(4) Ok("text") 3
+    print("{file_info("{folder}/none") is Err(_)} {run_in("{folder}/none", [], "anything", [], "") is Err(_)}")
+    //> true true
+    for name in ["a", "c", "in/b"] { _ = remove_file("{folder}/{name}") }
+    print("{remove_folder("{folder}/in")} {remove_folder(folder)}")
+    //> Ok(true) Ok(true)
+}

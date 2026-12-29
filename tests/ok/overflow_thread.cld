@@ -1,0 +1,12 @@
+//skip wasm windows
+// Running out of stack in a thread is caught before other memory is touched.
+import "std/thread"
+//exit 139
+fn big(n: i64) -> i64 {
+    var a: [i64; 100000] = [n; 100000]
+    if n > 50 { 0 } else { big(n + 1) + a[n] }
+}
+fn main() {
+    let t = spawn(fn() { big(1) })
+    print(wait(t))
+}

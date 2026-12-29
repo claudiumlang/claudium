@@ -1,0 +1,31 @@
+// Clocks and waiting. All times are in seconds.
+
+fn __clock(which: i64) -> f64 {
+    let t = [0, 0]
+    __syscall(228, which, __ptr(t))
+    t[0] as f64 + t[1] as f64 / 1000000000.0
+}
+/// Time since some fixed moment. Only differences mean anything.
+fn now() -> f64 {
+    __clock(1)
+}
+/// Time since the start of 1970, UTC.
+fn unix_time() -> f64 {
+    __clock(0)
+}
+fn sleep(seconds: f64) {
+    let end = now() + seconds
+    var left = seconds
+    if left > 0.0 { flush() }
+    // Some systems wake up a little early.
+    while left > 0.0 {
+        if __in_task() {
+            _ = __park(0, 0, left)
+            return
+        }
+        let whole = floor(left)
+        let t = [whole as i64, ((left - whole) * 1000000000.0) as i64]
+        __syscall(35, __ptr(t), 0)
+        left = end - now()
+    }
+}

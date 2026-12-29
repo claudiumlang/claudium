@@ -1,0 +1,3131 @@
+// The runtime and the functions every program can use without an import.
+// Names starting with `__` are only visible to library files.
+
+enum Option<T> {
+    Some(T)
+    None
+}
+enum Result<T, E> {
+    Ok(T)
+    Err(E)
+}
+
+// What functions can ask of a type: `fn sort<T: Ordered>`. The first two fit
+// every type with these operators, the others are settled by the compiler.
+interface Equal { fn ==(self, other: Self) -> bool }
+interface Ordered { fn <(self, other: Self) -> bool }
+interface Number {}
+interface Float {}
+/// Can be a key in maps and sets.
+interface Key {}
+
+// ---- process ----
+// The state of the program is at __rt(). There, 8 says whether stdout is a terminal, 16 and
+// 24 have argc and argv, 32 and 40 the start and end of the free block, and the lists of
+// free blocks begin at 48, their lengths at 1200.
+// With threads, each has a state of its own at __tls(), with its own block and lists. For the
+// first thread that is the same as __rt(). There 0 holds the state's own address, which LLVM
+// relies on for anything reached through gs. 1168 to 1191, 3072, 3144 and 3152 are for std/os.
+
+// Shared by all threads, at __rt() plus:
+/// Where reading from stdin goes on, and where what has been read ends.
+const __AT_IN_AT: i64 = 1000
+const __AT_IN_END: i64 = 1008
+/// Bytes in use, with --check-memory.
+const __AT_IN_USE: i64 = 1016
+const __AT_OUT_LOCK: i64 = 1072
+const __AT_IN_LOCK: i64 = 1080
+/// For the next one, and for the first thread without work.
+const __AT_THREADS_LOCK: i64 = 1088
+/// The first state of a thread that no thread has.
+const __AT_FREE_STATE: i64 = 1096
+const __AT_IDLE_THREAD: i64 = 3032
+/// For the lists of free blocks that threads gave to all: they are at 48 and more behind
+/// `__AT_GIVEN`, as each thread's own are in its state.
+const __AT_GIVEN_LOCK: i64 = 1104
+const __AT_GIVEN: i64 = 1952
+/// Bytes waiting for stdout. The compiler looks at this too, in src/run.rs.
+const __AT_OUT_USED: i64 = 1112
+/// Running threads, with --check-memory.
+const __AT_RUNNING: i64 = 1120
+/// How many threads sleep in `__wait`, and how many tasks.
+const __AT_WAITING: i64 = 3000
+const __AT_WAITING_TASKS: i64 = 3008
+/// For the first loop of "std/tasks".
+const __AT_LOOPS_LOCK: i64 = 3016
+const __AT_LOOPS: i64 = 3024
+/// What tells us that a thread of a C library ends, plus 1. Then the first free state of
+/// those, and the lock for both.
+const __AT_C_KEY: i64 = 3040
+const __AT_C_FREE: i64 = 3048
+const __AT_C_LOCK: i64 = 3056
+/// What this computer is worth, or 0 before it is known. Then, in ns, how long starting
+/// threads took, and the trial with 1024 numbers.
+const __AT_SCORE: i64 = 3080
+const __AT_START_TIME: i64 = 3088
+const __AT_TRIAL_TIME: i64 = 3096
+/// Whether a crew is at work.
+const __AT_CREW_BUSY: i64 = 3104
+/// A place for 32 MB that nobody uses now, see `__roomy`.
+const __AT_ROOMY: i64 = 3112
+/// What maps hash with.
+const __AT_SECRET: i64 = 3120
+/// Whether addresses are rationed, see `__tight`.
+const __AT_TIGHT: i64 = 3128
+/// How many files could be open before "std/tasks" asked for more, or 0.
+const __AT_FILES: i64 = 3136
+/// What waits for stdout, up to 64 KB, and what came from stdin.
+const __AT_OUT: i64 = 4096
+const __AT_IN: i64 = 73728
+/// The stack for `__crashed`, 16 KB.
+const __AT_CRASH: i64 = 110592
+// For each thread, at __tls() plus, or at __rt() plus if there are no threads:
+/// The next free state.
+const __AT_NEXT_STATE: i64 = 1064
+/// The last string given to C.
+const __AT_C_TEXT: i64 = 1128
+/// For benchmarks: when this round began, how many are left, the best, and how many there
+/// were.
+const __AT_BENCH_BEGAN: i64 = 1136
+const __AT_BENCH_LEFT: i64 = 1144
+const __AT_BENCH_BEST: i64 = 1152
+const __AT_BENCH_ROUNDS: i64 = 1160
+/// The number of the thread until it has ended.
+const __AT_NUMBER: i64 = 1032
+/// What it is to do, and with what. A thread without work sleeps until `WOKEN` is 1.
+const __AT_WORK: i64 = 1040
+const __AT_WOKEN: i64 = 1048
+const __AT_ARGUMENT: i64 = 1056
+/// The loop of tasks that this thread runs, or 0.
+const __AT_LOOP: i64 = 1192
+/// The number of the thread in the C library, if there is one: a state is inherited by new threads that C starts.
+const __AT_C_SELF: i64 = 3064
+
+fn __start(argc: i64, argv: i64) -> i64 {
+    let rt = __rt()
+    if __threads() {
+        __store(rt, rt)
+        __set_tls(rt)
+        if __has_c() { __store(rt + __AT_C_SELF, __pthread_self()) }
+    }
+    var (argc, argv) = (argc, argv)
+    if __os() > 1 {
+        // Other systems have the arguments elsewhere.
+        let list = __syscall(1000)
+        // They stay until the end, which is no mistake of the program.
+        __store(rt + __AT_IN_USE, 0)
+        argc = __load::<i64>(list)
+        argv = list + 8
+    }
+    __store(rt + 16, argc)
+    __store(rt + 24, argv)
+    if __syscall(16, 1, 21505, rt + __AT_OUT) == 0 { __store(rt + 8, 1) }
+    if __os() < 2 && !__bare() {
+        __crash_stack(rt + __AT_CRASH)
+        let act: [i64; 4] = [0; 4]
+        let at = __addr(act)
+        // Written, not kept, or every program would have the code that frees such a value.
+        __write::<fn(i64, i64, i64)>(at, fn(signal: i64, info: i64, context: i64) { __crashed(info, context) })
+        // 0xCC000004: on that stack, with these three arguments, and only once.
+        __store(at + 8, 0xCC000004)
+        __store(at + 16, __load::<i64>(at))
+        __syscall(13, 11, at, 0, 8)
+    }
+    if argc < 2 { return 0 }
+    // `claudium test` passes the number of the test to run.
+    var p = __load::<i64>(argv + 8)
+    var n = 0
+    while __load::<u8>(p) >= '0' && __load::<u8>(p) <= '9' {
+        n = n * 10 + (__load::<u8>(p) - '0') as i64
+        p += 1
+    }
+    n
+}
+/// Gives this thread 16 KB to work on when its own stack is used up.
+fn __crash_stack(at: i64) {
+    let place: [i64; 3] = [at, 0, 16384]
+    __syscall(131, __addr(place), 0)
+}
+/// Linux calls this when the program touches memory that is not there. If that is just past
+/// the stack, it was used up. Whatever was printed until now should not be lost.
+fn __crashed(info: i64, context: i64) {
+    let at = __load::<i64>(info + 16)
+    let sp = __load::<i64>(context + if __os() == 1 { 432 } else { 160 })
+    __flush_if_free()
+    // A function takes up to 1 MB for its variables at once.
+    if at - sp < 2097152 && sp - at < 2097152 {
+        __write_all(2, __ptr("panic: out of stack, probably from endless recursion\n"), 53)
+    }
+    // Ends like any other crash, for whoever started this.
+    __syscall(62, __syscall(39), 11)
+    __syscall(231, 139)
+}
+// ---- called from C, in a library ----
+
+/// Everything that C may call starts with this: the first time a thread comes in, it
+/// gets a state, which goes to another one when the thread ends.
+fn __enter_lib() {
+    let own = __tls()
+    if own != 0 && (!__has_c() || __load::<i64>(own + 3064) == __pthread_self()) { return }
+    let rt = __rt()
+    // Without a state, waiting is only possible like this.
+    __raw_lock(rt + __AT_C_LOCK)
+    var p = __load::<i64>(rt + __AT_C_FREE)
+    if p == 0 { p = __map_pages(4096) } else { __store(rt + __AT_C_FREE, __load::<i64>(p + __AT_NEXT_STATE)) }
+    let left = fn(at: i64) { __thread_left(at) }
+    let code = __load::<i64>(__addr(left))
+    if __load::<i64>(rt + __AT_C_KEY) == 0 {
+        var key: [i64; 1] = [0]
+        if __has_c() { __pthread_key(__addr(key), code) } else { key[0] = __syscall(1010, code) }
+        __store(rt + __AT_C_KEY, (key[0] & 0xFFFFFFFF) + 1)
+    }
+    let key = __load::<i64>(rt + __AT_C_KEY) - 1
+    __raw_unlock(rt + __AT_C_LOCK)
+    __store(p, p)
+    __set_tls(p)
+    if __has_c() {
+        __store(p + __AT_C_SELF, __pthread_self())
+        __pthread_put(key, p)
+    } else {
+        __syscall(1011, key, p)
+    }
+    let info: [i64; 8] = [0; 8]
+    if __syscall(16, 1, 21505, __addr(info)) == 0 { __store(rt + 8, 1) }
+}
+/// The system calls this when a thread that was not ours ends.
+fn __thread_left(p: i64) {
+    let rt = __rt()
+    if p == 0 { return }
+    __store(p + __AT_C_SELF, 0)
+    __raw_lock(rt + __AT_C_LOCK)
+    __store(p + __AT_NEXT_STATE, __load::<i64>(rt + __AT_C_FREE))
+    __store(rt + __AT_C_FREE, p)
+    __raw_unlock(rt + __AT_C_LOCK)
+    if __os() != 0 { __set_tls(0) }
+}
+/// A string from C, which keeps owning it.
+fn __c_view(out: i64, p: i64) {
+    var n = 0
+    if p != 0 { while __load::<u8>(p + n) != 0 { n += 1 } }
+    __store(out, p)
+    __store(out + 8, n)
+    __store(out + 16, 0)
+}
+/// Keeps a string for C until this thread returns the next one.
+fn __keep_str(s: str) -> i64 {
+    let at = if __threads() { __tls() + __AT_C_TEXT } else { __rt() + __AT_C_TEXT }
+    __deref::<str>(at) = __c_str(s)
+    __load::<i64>(at)
+}
+// ---- benchmarks ----
+// At __rt(): 1136 when the round began, 1144 its number of runs, 1152 the
+// shortest time for one run, 1160 finished rounds.
+
+/// How often to run the benchmark now. Rounds take at least 50 ms, so that
+/// reading the clock does not matter; the shortest of ten is the least disturbed.
+fn __bench_next() -> i64 {
+    let rt = __rt()
+    let time: [i64; 2] = [0, 0]
+    __syscall(228, 1, __addr(time))
+    let took = time[0] * 1000000000 + time[1] - __load::<i64>(rt + __AT_BENCH_BEGAN)
+    var n = __load::<i64>(rt + __AT_BENCH_LEFT)
+    let rounds = __load::<i64>(rt + __AT_BENCH_ROUNDS)
+    if n == 0 {
+        n = 1
+    } else if rounds == 0 && took < 50000000 && n < 1000000000000 {
+        n *= clamp(60000000 / max(took, 1), 2, 100)
+    } else {
+        let one = took as f64 / n as f64
+        if rounds == 0 || one < __load::<f64>(rt + __AT_BENCH_BEST) { __store(rt + __AT_BENCH_BEST, one) }
+        __store(rt + __AT_BENCH_ROUNDS, rounds + 1)
+        if rounds == 9 {
+            let best = __load::<f64>(rt + __AT_BENCH_BEST)
+            if best < 1000.0 {
+                print("{best:.2} ns")
+            } else if best < 1000000.0 {
+                print("{best / 1000.0:.2} us")
+            } else {
+                print("{best / 1000000.0:.2} ms")
+            }
+            return 0
+        }
+    }
+    __store(rt + __AT_BENCH_LEFT, n)
+    __syscall(228, 1, __addr(time))
+    __store(rt + __AT_BENCH_BEGAN, time[0] * 1000000000 + time[1])
+    n
+}
+/// Makes sure that `x` is worked out even if nothing else uses it. For
+/// benchmarks, where the optimizer would otherwise leave out all the work.
+fn keep<T>(x: T) { __keep(x) }
+fn __write_all(fd: i64, from: i64, n: i64) {
+    var p = from
+    var left = n
+    while left > 0 {
+        let k = __syscall(1, fd, p, left)
+        if k >= 0 {
+            p += k
+            left -= k
+        } else if k == -11 {
+            // Set by someone else not to wait, so wait here until there is room (4).
+            let room: [i64; 1] = [fd | 4 << 32]
+            let r = __syscall(7, __addr(room), 1, -1)
+            if r < 0 && r != -4 { return }
+        } else if k != -4 {
+            // Readers may stop early, as `head` does, and stdout may be closed on purpose.
+            if fd == 1 && k != -32 && k != -9 { __cannot_write() }
+            return
+        }
+    }
+}
+fn __cannot_write() -> never {
+    __write_all(2, __ptr("panic: cannot write to stdout, the disk may be full\n"), 52)
+    __quit(101)
+}
+/// For when the program cannot go on: if the lock is held, then maybe by this very thread.
+fn __flush_if_free() {
+    if __threads() && __atomic_cas(__rt() + __AT_OUT_LOCK, 0, 1) != 0 { return }
+    __send_out()
+}
+fn flush() {
+    if __threads() { __lock(__rt() + __AT_OUT_LOCK) }
+    __send_out()
+    if __threads() { __unlock(__rt() + __AT_OUT_LOCK) }
+}
+fn __send_out() {
+    let rt = __rt()
+    let n = __load::<i64>(rt + __AT_OUT_USED)
+    __store(rt + __AT_OUT_USED, 0)
+    __write_all(1, rt + __AT_OUT, n)
+}
+fn __print(p: i64, n: i64, newline: bool) {
+    let rt = __rt()
+    if __threads() { __lock(rt + __AT_OUT_LOCK) }
+    if __load::<i64>(rt + __AT_OUT_USED) + n + 1 > 65536 { __send_out() }
+    if n > 65535 {
+        __write_all(1, p, n)
+    } else {
+        let used = __load::<i64>(rt + __AT_OUT_USED)
+        __memcpy(rt + __AT_OUT + used, p, n)
+        __store(rt + __AT_OUT_USED, used + n)
+    }
+    __printed(rt, newline)
+}
+/// Prints a number without making a text of it first.
+fn __print_int(v: i64, newline: bool) {
+    let rt = __rt()
+    if __threads() { __lock(rt + __AT_OUT_LOCK) }
+    if __load::<i64>(rt + __AT_OUT_USED) > 65536 - 21 { __send_out() }
+    let used = __load::<i64>(rt + __AT_OUT_USED)
+    let (minus, u) = ((v < 0) as i64, if v < 0 { 0 - v } else { v } as u64)
+    let end = used + minus + __width(u)
+    // The first digit goes over it if there is no minus.
+    __store(rt + __AT_OUT + used, '-')
+    __put_digits(rt + __AT_OUT + end, u)
+    __store(rt + __AT_OUT_USED, end)
+    __printed(rt, newline)
+}
+/// The end of both.
+fn __printed(rt: i64, newline: bool) {
+    if newline {
+        let used = __load::<i64>(rt + __AT_OUT_USED)
+        __store(rt + __AT_OUT + used, '\n')
+        __store(rt + __AT_OUT_USED, used + 1)
+    }
+    if __load::<i64>(rt + 8) != 0 || __bare() { __send_out() }
+    if __threads() { __unlock(rt + __AT_OUT_LOCK) }
+}
+fn __eprint(p: i64, n: i64, newline: bool) {
+    flush()
+    var s = ""
+    __push_raw(mut s, p, n)
+    push_byte(mut s, '\n')
+    __write_all(2, __ptr(s), len(s))
+}
+fn exit(code: i64) -> never {
+    flush()
+    __quit(code)
+}
+/// `who` is what `src/blame.rs` puts there: 0, or the address of the line of the program that
+/// called the library, with a zero at its end.
+fn __panic(at: i64, at_len: i64, msg: i64, msg_len: i64, who: i64) -> never {
+    var s = "panic at "
+    __push_raw(mut s, at, at_len)
+    push_str(mut s, ": ")
+    __push_raw(mut s, msg, msg_len)
+    if who != 0 {
+        var n = 0
+        while __load::<u8>(who, n) != 0 { n += 1 }
+        push_str(mut s, "\n  called from ")
+        __push_raw(mut s, who, n)
+    }
+    __eprint(__ptr(s), len(s), true)
+    let calls = __calls()
+    if calls != 0 { __show_calls(calls, __frame()) }
+    exit(101)
+}
+/// Walks up the stack from the function whose return address is at `at`. How
+/// much space each one uses is in the table made by `src/dwarf.rs`.
+fn __show_calls(table: i64, at: i64) {
+    let word = fn(p: i64) -> i64 { __load::<u32>(p) as i64 }
+    let (fns, lines, code) = (word(table), word(table + 4), __load::<i64>(table + 8))
+    let (first, files) = (table + word(table + 16), table + word(table + 20))
+    var at = at
+    var s = ""
+    var shown = 0
+    while shown < 20 {
+        let pc = __load::<i64>(at) - 1 - code
+        // The last function that starts before this.
+        var (low, high) = (0, fns)
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if word(table + 24 + mid * 20) <= pc { low = mid } else { high = mid }
+        }
+        let f = table + 24 + low * 20
+        if pc < word(f) || pc >= word(f + 4) { break }
+        if word(f + 16) > 0 {
+            var (l, h) = (0, lines)
+            while h - l > 1 {
+                let mid = (l + h) / 2
+                if word(first + mid * 12) <= pc { l = mid } else { h = mid }
+            }
+            push_str(mut s, "  in ")
+            __push_raw(mut s, table + word(f + 12), word(f + 16))
+            let line = word(first + l * 12 + 8)
+            if line > 0 {
+                let file = files + word(first + l * 12 + 4) * 8
+                push_str(mut s, ", ")
+                __push_raw(mut s, table + word(file), word(file + 4))
+                push_str(mut s, ":{line}")
+            }
+            push_byte(mut s, '\n')
+            shown += 1
+        }
+        at += word(f + 8) + 8
+    }
+    if shown == 20 { push_str(mut s, "  ...\n") }
+    // One that is alone says nothing new.
+    if shown > 1 { __eprint(__ptr(s), len(s) - 1, true) }
+}
+fn __no_copy() -> never {
+    panic("this function holds something that cannot be copied")
+}
+/// Frees a value before its block ends.
+fn drop<T>(move x: T) {}
+fn __panic_index(at: i64, at_len: i64, i: i64, n: i64, who: i64) -> never {
+    let m = "position {i} is out of range, the length is {n}"
+    __panic(at, at_len, __ptr(m), len(m), who)
+}
+fn __panic_slice(at: i64, at_len: i64, from: i64, to: i64, n: i64, who: i64) -> never {
+    let m = "slice {from}..{to} is out of range, the length is {n}"
+    __panic(at, at_len, __ptr(m), len(m), who)
+}
+
+// ---- memory ----
+// Freed blocks go to a list for their size and are handed out again. Callers
+// always know the size, so blocks need no header. Every thread has its own
+// lists. One that grows too long is given to all, so that memory made by one
+// thread and freed by another keeps moving.
+//
+// Where addresses cost nothing until they are used, a block of more than 64 KB gets 32 MB
+// of them, so lists grow without being moved. A smaller one grows where it is while it is
+// the newest of its thread.
+
+fn __roomy() -> bool { __os() != 2 && __os() != 3 && !__bare() && !__tight() }
+/// Whether addresses are rationed (`ulimit -v`). Asked once, as blocks must go back the way
+/// they came: 0 is not known yet, 1 no, 2 yes.
+fn __tight() -> bool {
+    if __os() > 1 { return false }
+    let known = __load::<i64>(__rt() + __AT_TIGHT)
+    if known == 0 { __ask_tight() } else { known == 2 }
+}
+fn __ask_tight() -> bool {
+    let limit: [i64; 2] = [-1; 2]
+    __syscall(302, 0, 9, 0, __addr(limit))
+    __store(__rt() + __AT_TIGHT, if limit[0] == -1 { 1 } else { 2 })
+    limit[0] != -1
+}
+fn __map_big(n: i64) -> i64 {
+    if !__roomy() || n > 33554432 { return __map_pages((n + 4095) & -4096) }
+    let kept = __atomic_swap(__rt() + __AT_ROOMY, 0)
+    if kept != 0 { return kept }
+    let p = __map_pages(33554432)
+    __big_pages(p)
+    p
+}
+/// Asks for pages of 2 MB for the 32 MB at p, as far as they were not used yet. Filling one
+/// takes less than half as long as filling 512 small ones.
+fn __big_pages(p: i64) { if __os() < 2 { __syscall(28, p, 33554432, 14) } }
+/// Keeps one of them, so that a program which needs one again and again does not get
+/// and give back its pages each time.
+fn __unmap_big(p: i64, n: i64) {
+    if !__roomy() || n > 33554432 {
+        __syscall(11, p, (n + 4095) & -4096)
+        return
+    }
+    let other = __atomic_swap(__rt() + __AT_ROOMY, p)
+    if other != 0 { __syscall(11, other, 33554432) }
+}
+fn __map_pages(n: i64) -> i64 {
+    let p = __syscall(9, 0, n, 3, 34, -1, 0)
+    if p < 0 && p > -4096 {
+        __flush_if_free()
+        __write_all(2, __ptr("panic: out of memory\n"), 21)
+        __quit(101)
+    }
+    p
+}
+fn __bump(n: i64) -> i64 {
+    let rt = __tls()
+    var p = __load::<i64>(rt + 32)
+    // Two lists a multiple of 4096 bytes apart compete for the same places in the cache, and
+    // the CPU takes writing one for a change of the other. Where a block starts in its page
+    // depends on the page alone, so freeing and asking again does not eat up memory.
+    if n >= 16384 { p += (p >> 12) % 21 * 192 - p & 4095 }
+    if p + n > __load::<i64>(rt + 40) {
+        p = __map_pages(4194304)
+        __store(rt + 40, p + 4194304)
+    }
+    __store(rt + 32, p + n)
+    p
+}
+fn __count(n: i64) {
+    let at = __rt() + __AT_IN_USE
+    if __threads() { __atomic_add(at, n) } else { __store(at, __load::<i64>(at) + n) }
+}
+fn __leaks() {
+    if __threads() {
+        // Threads that are ending still have things to free.
+        let running = __rt() + __AT_RUNNING
+        for i in 0..1000 {
+            if __atomic_load(running) == 0 { break }
+            let time: [i64; 2] = [0, 1000000]
+            __syscall(35, __addr(time), 0)
+        }
+        let left = __atomic_load(running)
+        if left != 0 {
+            let m = "memory not checked, threads still running at the end: {left}"
+            __eprint(__ptr(m), len(m), true)
+            return
+        }
+    }
+    let n = __load::<i64>(__rt() + __AT_IN_USE)
+    if n == 0 { return }
+    let m = "memory check failed: {n} bytes still in use at the end"
+    __eprint(__ptr(m), len(m), true)
+    exit(102)
+}
+fn __alloc(n: i64) -> i64 {
+    if __checked() { __count(n) }
+    if n <= 1024 {
+        let head = __tls() + 48 + ((n + 15) >> 4) * 8
+        let p = __load::<i64>(head)
+        if p != 0 {
+            __store(head, __load::<i64>(p))
+            if __threads() { __store(head + 1152, __load::<i64>(head + 1152) - 1) }
+            return p
+        }
+    }
+    __alloc_slow(n)
+}
+fn __alloc_slow(n: i64) -> i64 {
+    if n <= 1024 {
+        if __threads() {
+            let p = __take_shared(__tls() + 48 + ((n + 15) >> 4) * 8)
+            if p != 0 { return p }
+        }
+        return __bump((n + 15) & -16)
+    }
+    if n > 1048576 { return __map_big(n) }
+    var size = 2048
+    var head = __tls() + 48 + 65 * 8
+    while size < n || __roomy() && n > 65536 && size < 1048576 {
+        size *= 2
+        head += 8
+    }
+    let p = __load::<i64>(head)
+    if p == 0 {
+        if __threads() {
+            let q = __take_shared(head)
+            if q != 0 { return q }
+        }
+        if !__roomy() || size < 1048576 { return __bump(size) }
+        let kept = __atomic_swap(__rt() + __AT_ROOMY, 0)
+        if kept != 0 { return kept }
+        let new = __map_pages(33554432)
+        // Where the system hands out memory 2 MB at a time, the unused rest would count.
+        if __os() < 2 { __syscall(28, new, 33554432, 15) }
+        return new
+    }
+    __store(head, __load::<i64>(p))
+    if __threads() { __store(head + 1152, __load::<i64>(head + 1152) - 1) }
+    p
+}
+fn __free(p: i64, n: i64) {
+    if __checked() {
+        __count(-n)
+        // Junk makes any later use of this block show up.
+        __memset(p, 0xDD, n)
+    }
+    if n <= 1024 {
+        let head = __tls() + 48 + ((n + 15) >> 4) * 8
+        __store(p, __load::<i64>(head))
+        __store(head, p)
+        if __threads() { __freed(head, n) }
+    } else {
+        __free_slow(p, n)
+    }
+}
+fn __free_slow(p: i64, n: i64) {
+    if n > 1048576 {
+        __unmap_big(p, n)
+        return
+    }
+    var size = 2048
+    var head = __tls() + 48 + 65 * 8
+    while size < n || __roomy() && n > 65536 && size < 1048576 {
+        size *= 2
+        head += 8
+    }
+    // The newest block goes back to where it came from, so the next can grow there again.
+    if p + size == __load::<i64>(__tls() + 32) {
+        __store(__tls() + 32, p)
+        return
+    }
+    __store(p, __load::<i64>(head))
+    __store(head, p)
+    if __threads() { __freed(head, size) }
+}
+/// Counts a freed block; hands the whole list to all threads past 128 KB.
+fn __freed(head: i64, size: i64) {
+    let count = __load::<i64>(head + 1152) + 1
+    __store(head + 1152, count)
+    if count * size > 131072 {
+        let first = __load::<i64>(head)
+        let all = __rt() + __AT_GIVEN + (head - __tls())
+        __store(head, 0)
+        __store(head + 1152, 0)
+        __lock(__rt() + __AT_GIVEN_LOCK)
+        __store(first + 8, __load::<i64>(all))
+        __atomic_swap(all, first)
+        __unlock(__rt() + __AT_GIVEN_LOCK)
+    }
+}
+/// A block from a list given to all threads; the rest becomes ours. 0 if none.
+fn __take_shared(head: i64) -> i64 {
+    let all = __rt() + __AT_GIVEN + (head - __tls())
+    if __atomic_load(all) == 0 { return 0 }
+    __lock(__rt() + __AT_GIVEN_LOCK)
+    let first = __load::<i64>(all)
+    if first != 0 { __atomic_swap(all, __load::<i64>(first + 8)) }
+    __unlock(__rt() + __AT_GIVEN_LOCK)
+    if first != 0 { __store(head, __load::<i64>(first)) }
+    first
+}
+
+// ---- tasks ----
+// "std/tasks" leaves the address of its state at 1192 while one of its tasks runs.
+
+fn __in_task() -> bool { __load::<i64>(__tls() + __AT_LOOP) != 0 }
+/// Lets the other tasks go on until something happens; see `__pause_task` there.
+fn __park(at: i64, events: i64, seconds: f64) -> bool {
+    __deref::<fn(i64, i64, f64) -> bool>(__load::<i64>(__tls() + __AT_LOOP))(at, events, seconds)
+}
+
+// ---- locks ----
+// 0 free, 1 taken, 2 taken and someone is waiting.
+
+fn __lock(at: i64) {
+    if __atomic_cas(at, 0, 1) != 0 { __lock_slowly(at) }
+}
+/// Some 30 steps of the CPU without touching memory that others use.
+fn __idle() {
+    var n = 0
+    for i in 0..30 { n = i; __keep(n) }
+}
+/// The number at `at` once it is no longer `old`, or after a while also `old`. Falling
+/// asleep takes longer than most waits. The pauses grow, because every look takes the
+/// number away from whoever works with it.
+fn __watch(at: i64, old: i64) -> i64 {
+    var pause = 1
+    while pause <= 128 {
+        let now = __atomic_load(at)
+        if now != old { return now }
+        for _ in 0..pause { __idle() }
+        pause *= 2
+    }
+    old
+}
+/// It is 1 when locked, and 2 if threads may be asleep waiting for it.
+fn __lock_slowly(at: i64) {
+    var slept = false
+    while true {
+        let now = __watch(at, 1)
+        // After sleeping there may be more who do, and a 1 would hide them.
+        if now == 0 && !slept && __atomic_cas(at, 0, 1) == 0 { return }
+        if __atomic_swap(at, 2) == 0 { return }
+        __wait(at, 2)
+        slept = true
+    }
+}
+fn __unlock(at: i64) {
+    if __atomic_swap(at, 0) == 2 { __wake(at, 1) }
+}
+/// Sleeps until woken, unless the number at `at` is no longer `old`.
+fn __wait(at: i64, old: i64) {
+    if __in_task() {
+        _ = __park(at, -1, old as f64)
+        return
+    }
+    // Whoever changes the number looks at this afterwards: either it sees us, or we
+    // see that the number has changed.
+    __atomic_add(__rt() + __AT_WAITING, 1)
+    if __atomic_load(at) & 0xFFFFFFFF == old & 0xFFFFFFFF { __syscall(202, at, 128, old, 0) }
+    __atomic_add(__rt() + __AT_WAITING, -1)
+}
+fn __wake(at: i64, count: i64) {
+    if __atomic_load(__rt() + __AT_WAITING) != 0 { __syscall(202, at, 129, count) }
+    if __atomic_load(__rt() + __AT_WAITING_TASKS) != 0 { __wake_tasks(at) }
+}
+/// Tells the loops of "std/tasks" that the number at `at` has changed. Each has 64
+/// lists of waiting tasks from 128 on, and marks at 112 for those to look at.
+fn __wake_tasks(at: i64) {
+    let which = __list_for(at)
+    let own = __load::<i64>(__tls() + __AT_LOOP)
+    // Not `__lock`, which may end up here again.
+    __raw_lock(__rt() + __AT_LOOPS_LOCK)
+    var l = __load::<i64>(__rt() + __AT_LOOPS)
+    while l != 0 {
+        if __atomic_load(l + 128 + which * 8) != 0 {
+            var marks = __atomic_load(l + 112)
+            while marks & 1 << which == 0 {
+                let seen = __atomic_cas(l + 112, marks, marks | 1 << which)
+                if seen == marks {
+                    // The first mark wakes it up, unless it is running this very task.
+                    if marks == 0 && l != own { __ring(l) }
+                    break
+                }
+                marks = seen
+            }
+        }
+        l = __load::<i64>(l + 120)
+    }
+    __raw_unlock(__rt() + __AT_LOOPS_LOCK)
+}
+/// Locks that need nothing but the system. Never mix them with `__lock` for the same number:
+/// `__unlock` does not know of those who sleep here, and would leave them asleep.
+fn __raw_lock(at: i64) {
+    if __atomic_cas(at, 0, 1) != 0 { while __atomic_swap(at, 2) != 0 { __syscall(202, at, 128, 2, 0) } }
+}
+fn __raw_unlock(at: i64) {
+    if __atomic_swap(at, 0) == 2 { __syscall(202, at, 129, 1) }
+}
+/// Whether the CPU is an ARM64.
+fn __arm() -> bool { __os() == 1 || __os() == 4 }
+fn __list_for(at: i64) -> i64 { (at >> 3 ^ at >> 9 ^ at >> 15) & 63 }
+fn __ring(l: i64) {
+    let one: [i64; 1] = [1]
+    if __os() < 2 { __syscall(1, __load::<i64>(l + 104), __addr(one), 8) } else { __syscall(1009, __load::<i64>(l + 56)) }
+}
+fn __realloc(p: i64, used: i64, old: i64, new: i64) -> i64 {
+    if __roomy() && old > 65536 && new <= 33554432 {
+        if old <= 1048576 && new > 1048576 { __big_pages(p) }
+        if __checked() { __count(new - old) }
+        return p
+    }
+    if old > 1024 && new <= (if __roomy() { 65536 } else { 1048576 }) {
+        var (size, more) = (2048, 2048)
+        while size < old { size *= 2 }
+        while more < new { more *= 2 }
+        let end = __tls() + 32
+        // The newest block has free memory behind it.
+        if size == more || p + size == __load::<i64>(end) && p + more <= __load::<i64>(end + 8) {
+            if size != more { __store(end, p + more) }
+            if __checked() { __count(new - old) }
+            return p
+        }
+    }
+    if old > 1048576 {
+        let from = if __roomy() && old <= 33554432 { 33554432 } else { (old + 4095) & -4096 }
+        let q = __syscall(25, p, from, (new + 4095) & -4096, 1)
+        if q > 0 {
+            if __checked() { __count(new - old) }
+            return q
+        }
+    }
+    let q = __alloc(new)
+    __memcpy(q, p, used)
+    if old != 0 { __free(p, old) }
+    q
+}
+fn __too_long(need: i64) -> never { panic("a list cannot hold {need} items") }
+fn __new_cap(old: i64, need: i64) -> i64 {
+    if need < 0 || need > 1099511627776 { __too_long(need) }
+    (max(old * 2, need) + 7) & -8
+}
+fn __grow<T>(mut xs: [T], need: i64) {
+    let old = __cap(xs)
+    if __is_soa(xs) {
+        var cap = __new_cap(old, need)
+        // Columns a multiple of 4096 bytes apart would share the low bits of their addresses,
+        // and the CPU then makes reading one wait for writing another.
+        if cap >= 1024 { cap = (cap + 1023 & -1024) + 48 }
+        let p = __alloc(cap * __size(xs))
+        __shift(xs, __ptr(xs), old, 0, p, cap, 0, len(xs))
+        if old != 0 { __free(__ptr(xs), old * __size(xs)) }
+        __set(xs, p, len(xs), cap)
+    } else {
+        // The same as in `__new_cap`, which `__more` has asked.
+        __set(xs, __more(__ptr(xs), len(xs), old, need, __size(xs)), len(xs), max(old * 2, need) + 7 & -8)
+    }
+}
+/// Memory for a list with n items, now with room for `old`, soon for `need`. Knows nothing of
+/// the list itself, whose fields can therefore stay in registers in loops that call `push`.
+fn __more(p: i64, n: i64, old: i64, need: i64, size: i64) -> i64 {
+    let new = __new_cap(old, need) * size
+    if old != 0 { return __realloc(p, n * size, old * size, new) }
+    let q = __alloc(new)
+    __memcpy(q, p, n * size)
+    q
+}
+/// At least one byte more than now, whatever `need` says.
+fn __grow_str(mut s: str, need: i64) {
+    let old = __cap(s)
+    let cap = __new_cap(old, max(need, len(s) + 1))
+    __set(s, __realloc(__ptr(s), len(s), old, cap), len(s), cap)
+}
+
+// ---- lists ----
+
+fn push<T>(mut xs: [T], move item: T) {
+    let n = len(xs)
+    if n >= __cap(xs) { __grow(mut xs, n + 1) }
+    __init(mut xs, n, item)
+    __set_len(xs, n + 1)
+}
+fn pop<T>(mut xs: [T]) -> Option<T> {
+    let n = len(xs)
+    if n == 0 { return None }
+    __set_len(xs, n - 1)
+    Some(__take(mut xs, n - 1))
+}
+fn reserve<T>(mut xs: [T], total: i64) {
+    if total > __cap(xs) { __grow(mut xs, total) }
+}
+fn list<T>(n: i64, item: T) -> [T] {
+    var xs: [T] = []
+    if n > 0 {
+        __grow(mut xs, n)
+        for i in 0..n {
+            __init(mut xs, i, copy(item))
+            __set_len(xs, i + 1)
+        }
+    }
+    xs
+}
+fn truncate<T>(mut xs: [T], n: i64) {
+    let old = len(xs)
+    if n >= 0 && n < old {
+        __set_len(xs, n)
+        __drop_items(xs, n, old)
+    }
+}
+fn clear<T>(mut xs: [T]) {
+    let old = len(xs)
+    // In every case, which spares loops that fill the list again a counter.
+    __set_len(xs, 0)
+    __drop_items(xs, 0, old)
+}
+fn insert<T>(mut xs: [T], i: i64, move item: T) {
+    let n = len(xs)
+    if i < 0 || i > n { panic("cannot insert at position {i}, the length is {n}") }
+    if n >= __cap(xs) { __grow(mut xs, n + 1) }
+    __shift(xs, __ptr(xs), __cap(xs), i, __ptr(xs), __cap(xs), i + 1, n - i)
+    __init(mut xs, i, item)
+    __set_len(xs, n + 1)
+}
+fn remove<T>(mut xs: [T], i: i64) -> T {
+    let n = len(xs)
+    if i < 0 || i >= n { panic("cannot remove position {i}, the length is {n}") }
+    let item = __take(mut xs, i)
+    __shift(xs, __ptr(xs), __cap(xs), i + 1, __ptr(xs), __cap(xs), i, n - i - 1)
+    __set_len(xs, n - 1)
+    item
+}
+/// Removes an item by putting the last one in its place.
+fn swap_remove<T>(mut xs: [T], i: i64) -> T {
+    let n = len(xs)
+    if i < 0 || i >= n { panic("cannot remove position {i}, the length is {n}") }
+    let item = __take(mut xs, i)
+    if i != n - 1 { __init(mut xs, i, __take(mut xs, n - 1)) }
+    __set_len(xs, n - 1)
+    item
+}
+fn swap<T>(mut xs: [T], i: i64, j: i64) {
+    let n = len(xs)
+    if i < 0 || i >= n || j < 0 || j >= n { panic("cannot swap positions {i} and {j}, the length is {n}") }
+    if i != j { __swap(mut xs, i, j) }
+}
+fn __swap<T>(mut xs: [T], i: i64, j: i64) {
+    let a = __take(mut xs, i)
+    let b = __take(mut xs, j)
+    __init(mut xs, i, b)
+    __init(mut xs, j, a)
+}
+fn reverse<T>(mut xs: [T]) {
+    let n = len(xs)
+    var i = 0
+    if __number::<T>(8) {
+        // Four from each end at a time.
+        let p = __ptr(xs)
+        while i * 2 + 8 <= n {
+            let j = n - 4 - i
+            let (a, b) = (__load::<u64x4>(p + i * 8), __load::<u64x4>(p + j * 8))
+            let c: u64x4 = [b[3], b[2], b[1], b[0]]
+            let d: u64x4 = [a[3], a[2], a[1], a[0]]
+            __write::<u64x4>(p + i * 8, c)
+            __write::<u64x4>(p + j * 8, d)
+            i += 4
+        }
+    }
+    while i < n / 2 {
+        __swap(mut xs, i, n - 1 - i)
+        i += 1
+    }
+}
+fn extend<T>(mut xs: [T], more: [T]) {
+    let (n, k) = (len(xs), len(more))
+    if n + k > __cap(xs) { __grow(mut xs, n + k) }
+    if __plain::<T>() && !__is_soa(xs) && !__is_soa(more) {
+        __memcpy(__ptr(xs) + n * __size_of::<T>(), __ptr(more), k * __size_of::<T>())
+        __set_len(xs, n + k)
+        return
+    }
+    for i in 0..k { push(mut xs, copy(__at(more, i))) }
+}
+fn index_of<T: Equal>(xs: [T], item: T) -> Option<i64> {
+    var i = 0
+    if __number::<T>(1) && !__is_soa(xs) {
+        i = __seek_byte(__ptr(xs), len(xs), item as u8)
+        return if i < len(xs) { Some(i) } else { None }
+    }
+    if (__number::<T>(2) || __number::<T>(4) || __number::<T>(8)) && !__is_soa(xs) {
+        // Without a way out in the middle, the CPU looks at several at once.
+        while i + 32 <= len(xs) {
+            var hits = 0 as i32
+            for k in 0..32 { hits += (__at(xs, i + k) == item) as i32 }
+            if hits != 0 { break }
+            i += 32
+        }
+    }
+    while i < len(xs) {
+        if __at(xs, i) == item { return Some(i) }
+        i += 1
+    }
+    None
+}
+fn contains<T: Equal>(xs: [T], item: T) -> bool { is_some(index_of(xs, item)) }
+
+/// Adds in 16 lanes: item i goes to lane i % 16, then the lanes are added in
+/// pairs (0+8, 1+9, ...), and so on down to one. Every build gives this order.
+fn sum<T: Number>(xs: [T]) -> T {
+    var lanes = [0 as T; 16]
+    let whole = len(xs) & -16
+    var i = 0
+    while i < whole {
+        for k in 0..16 { lanes[k] += __at(xs, i + k) }
+        i += 16
+    }
+    for k in whole..len(xs) { lanes[k - whole] += __at(xs, k) }
+    __fold(lanes)
+}
+fn dot<T: Number>(xs: [T], ys: [T]) -> T {
+    if len(xs) != len(ys) { panic("dot needs lists of equal length, found {len(xs)} and {len(ys)}") }
+    var lanes = [0 as T; 16]
+    let whole = len(xs) & -16
+    var i = 0
+    while i < whole {
+        for k in 0..16 { lanes[k] += __at(xs, i + k) * __at(ys, i + k) }
+        i += 16
+    }
+    for k in whole..len(xs) { lanes[k - whole] += __at(xs, k) * __at(ys, k) }
+    __fold(lanes)
+}
+fn __fold<T>(from: [T; 16]) -> T {
+    var lanes = from
+    for k in 0..8 { lanes[k] += lanes[k + 8] }
+    for k in 0..4 { lanes[k] += lanes[k + 4] }
+    lanes[0] += lanes[2]
+    lanes[1] += lanes[3]
+    lanes[0] + lanes[1]
+}
+
+// ---- sorting ----
+// Numbers are put into groups by their highest digits, down to groups that a quicksort
+// handles faster. Everything else goes to the quicksort at once: its split step has no
+// unpredictable branch, small pieces are sorted with fixed lists of swaps, and heapsort
+// takes over if the splits go badly. Equal items may change order.
+
+fn __less<T>(a: T, b: T) -> bool {
+    a < b
+}
+fn sort<T: Ordered>(mut xs: [T]) {
+    // Each branch ends here, so that the compiler can leave out the others.
+    if __number::<T>(8) {
+        __sort_bits::<T, i64>(mut xs)
+        return
+    } else if __number::<T>(4) {
+        __sort_bits::<T, i32>(mut xs)
+        return
+    } else if __text::<T>() {
+        // Text is only read while comparing. An own `<` might do anything.
+        if len(xs) <= __HANDFUL {
+            __handful_texts(__ptr(xs), len(xs))
+            return
+        }
+        if __in_order_already(mut xs, true, __less) { return }
+        if __several(len(xs), 8) && __crew_sort::<T>(__ptr(xs), len(xs), 0, __less, __texts, __raw_thread) { return }
+        let room: [i64; 32] = [0; 32]
+        __texts(__ptr(xs), len(xs), __addr(room))
+        return
+    } else {
+        sort_by(mut xs, __less)
+        return
+    }
+}
+fn sort_by<T>(mut xs: [T], less: fn(T, T) -> bool) {
+    if !__is_soa(xs) {
+        let n = len(xs)
+        if n <= __HANDFUL {
+            let p = __ptr(xs)
+            let size = __size_of::<T>()
+            // Items in reverse would all move to the front.
+            if n > 2 && less(__deref::<T>(p + size), __deref::<T>(p)) && less(__deref::<T>(p + size * 2), __deref::<T>(p + size)) {
+                var i = 3
+                while i < n && less(__at(xs, i), __at(xs, i - 1)) { i += 1 }
+                if i == n {
+                    reverse(mut xs)
+                    return
+                }
+            }
+            __one_by_one::<T>(p, p + size, p + n * size, less)
+            return
+        }
+    }
+    if __in_order_already(mut xs, false, less) { return }
+    let room: [i64; __SHORT] = [0; __SHORT]
+    __quick(mut xs, 0, len(xs), __splits(len(xs)), __addr(room), less)
+}
+/// Whether a list was in order, or is now because it was in reverse. `usual`: `less` is the
+/// `<` of the type.
+fn __in_order_already<T>(mut xs: [T], usual: bool, less: fn(T, T) -> bool) -> bool {
+    let n = len(xs)
+    if n < 2 { return true }
+    // How many items at the front are in order.
+    var i = 2
+    if less(__at(xs, 1), __at(xs, 0)) {
+        if usual { i = __run_end(xs, i, true) }
+        while i < n && less(__at(xs, i), __at(xs, i - 1)) { i += 1 }
+        if i == n {
+            reverse(mut xs)
+            return true
+        }
+        i = 1
+    } else {
+        if __text::<T>() && usual {
+            // Their first eight bytes mostly tell.
+            var last = __first_eight(__ptr(xs) + 24)
+            while i < n {
+                let key = __first_eight(__ptr(xs) + i * 24)
+                if key <= last && (key < last || less(__at(xs, i), __at(xs, i - 1))) { break }
+                last = key
+                i += 1
+            }
+        } else if usual { i = __run_end(xs, i, false) }
+        while i < n && !less(__at(xs, i), __at(xs, i - 1)) { i += 1 }
+    }
+    // The last two may be new.
+    if n - i > 2 { return false }
+    while i < n {
+        __insert(mut xs, i, less)
+        i += 1
+    }
+    true
+}
+/// Goes on from item i while numbers go up, or strictly down, 32 at a time: without a way
+/// out in the middle, the CPU compares several at once. Not a number never goes on.
+fn __run_end<T>(xs: [T], from: i64, down: bool) -> i64 {
+    var i = from
+    if __number::<T>(4) || __number::<T>(8) {
+        // Most lists are not in order, which the first few tell.
+        for k in i..min(i + 4, len(xs)) { if down != (__at(xs, k) < __at(xs, k - 1)) { return i } }
+        while i + 32 <= len(xs) {
+            var wrong = 0 as i32
+            if down {
+                for k in 0..32 { wrong += !(__at(xs, i + k) < __at(xs, i + k - 1)) as i32 }
+            } else {
+                for k in 0..32 { wrong += !(__at(xs, i + k) >= __at(xs, i + k - 1)) as i32 }
+            }
+            if wrong != 0 { break }
+            i += 32
+        }
+    }
+    i
+}
+/// Moves item i to its place among those before it, which are in order.
+fn __insert<T>(mut xs: [T], i: i64, less: fn(T, T) -> bool) {
+    if !less(__at(xs, i), __at(xs, i - 1)) { return }
+    let x = __take(mut xs, i)
+    var j = i
+    while true {
+        __init(mut xs, j, __take(mut xs, j - 1))
+        j -= 1
+        if j == 0 || !less(x, __at(xs, j - 1)) { break }
+    }
+    __init(mut xs, j, x)
+}
+/// Sorts a few texts by eight bytes of each. Those are sorted as numbers that say in their
+/// last five bits which text they belong to.
+fn __handful_texts(p: i64, n: i64) {
+    if n < 2 { return }
+    let keys: [u64; __HANDFUL] = [0; __HANDFUL]
+    let at = __addr(keys)
+    var (skip, again) = (0, true)
+    var (down, same) = (0, 0)
+    while true {
+        var last = __eight(__load::<i64>(p) + skip, __load::<i64>(p + 8) - skip)
+        __store(at, last)
+        down = 0
+        same = 0
+        for i in 1..n {
+            let key = __eight(__load::<i64>(p + i * 24) + skip, __load::<i64>(p + i * 24 + 8) - skip)
+            __store(at, key, i)
+            down += (key < last) as i64
+            same += (key == last) as i64
+            last = key
+        }
+        if same < n - 1 || !again { break }
+        // All start alike. The bytes after that tell more.
+        skip = __shared(p, n, 0, 0)
+        again = false
+    }
+    if down > 0 {
+        for i in 0..n { __store(at, __load::<u64>(at, i) & 0xFFFFFFFFFFFFFFE0 | i as u64, i) }
+        if __optimized() {
+            let room: [i64; __HANDFUL] = [0; __HANDFUL]
+            __tiny::<u64, i64>(at, __addr(room), n, __less)
+        } else {
+            __one_by_one::<u64>(at, at + 8, at + n * 8, __less)
+        }
+        let old: [i64; 60] = [0; 60]
+        __memcpy(__addr(old), p, n * 24)
+        for i in 0..n {
+            let from = __addr(old) + (__load::<u64>(at, i) & 31) as i64 * 24
+            __store(p + i * 24, __load::<i64>(from))
+            __store(p + i * 24 + 8, __load::<i64>(from + 8))
+            __store(p + i * 24 + 16, __load::<i64>(from + 16))
+        }
+    } else if same == 0 {
+        return
+    }
+    // Where the numbers do not tell, the whole texts do.
+    let head: [i64; 3] = [p, n, n]
+    var xs = __read::<[str]>(__addr(head))
+    for i in 1..n { if __load::<u64>(at, i) ^ __load::<u64>(at, i - 1) < 32 { __insert(mut xs, i, __less) } }
+    __write::<[str]>(__addr(head), xs)
+}
+/// A text while it is sorted: its length and capacity share one place, and the other
+/// holds eight of its bytes as a number that sorts like them.
+struct __Word { at: i64, sizes: u64, key: u64 }
+/// Sorts n texts that stand anywhere in memory.
+fn __texts(p: i64, n: i64, room: i64) {
+    for i in 0..n {
+        let one = p + i * 24
+        let (size, owned) = (__load::<u64>(one + 8), __load::<u64>(one + 16))
+        if (size | owned) >> 32 != 0 {
+            // Two sizes of a text beyond 4 GB do not fit into one place.
+            __whole_again(p, i)
+            let head: [i64; 3] = [p, n, n]
+            var xs = __read::<[str]>(__addr(head))
+            __heap(mut xs, 0, n, __less)
+            __write::<[str]>(__addr(head), xs)
+            return
+        }
+        __store(one + 8, size << 32 | owned)
+        __store(one + 16, __eight(__load::<i64>(one), size as i64))
+    }
+    __words(p, n, 0, room)
+    __whole_again(p, n)
+}
+/// Turns words back into texts.
+fn __whole_again(p: i64, n: i64) {
+    for i in 0..n {
+        let sizes = __load::<u64>(p + i * 24 + 8)
+        __store(p + i * 24 + 8, sizes >> 32)
+        __store(p + i * 24 + 16, sizes & 0xFFFFFFFF)
+    }
+}
+/// Sorts n words that share their first `same` bytes and hold the next eight.
+fn __words(list: i64, count: i64, same: i64, room: i64) {
+    var (p, n, skip) = (list, count, same)
+    while n > 24 {
+        __by_key(p, n, room)
+        // Now each group with the same eight bytes. The largest comes last and without a
+        // call, so the calls never go deep.
+        skip += 8
+        var (big, most) = (p, 0)
+        var i = 0
+        while i < n {
+            let start = i
+            let key = __load::<u64>(p + i * 24 + 16)
+            i += 1
+            while i < n && __load::<u64>(p + i * 24 + 16) == key { i += 1 }
+            var (group, size) = (p + start * 24, i - start)
+            if size > most {
+                let old = (big, most)
+                big = group
+                most = size
+                group = old.0
+                size = old.1
+            }
+            if size > 1 {
+                let (from, left, now) = __next_eight(group, size, skip, room)
+                __words(from, left, now, room)
+            }
+        }
+        if most < 2 { return }
+        let (from, left, now) = __next_eight(big, most, skip, room)
+        p = from
+        n = left
+        skip = now
+    }
+    if __same_key(p, n) {
+        skip = __shared(p, n, skip, 32)
+        for i in 0..n { __set_key(p + i * 24, skip) }
+    }
+    let head: [i64; 3] = [p, n, n]
+    var xs = __read::<[__Word]>(__addr(head))
+    for i in 1..n {
+        __insert(mut xs, i, fn(a, b) { if a.key == b.key { __later_less(a, b, skip + 8) } else { a.key < b.key } })
+    }
+    __write::<[__Word]>(__addr(head), xs)
+}
+/// Gets the next bytes of n words that share the first `same`. Those that end there are
+/// done and move to the front. Says where the others are, how many, and what they share.
+fn __next_eight(p: i64, n: i64, same: i64, room: i64) -> (i64, i64, i64) {
+    if n <= 24 {
+        for i in 0..n { __set_key(p + i * 24, same) }
+        return (p, n, same)
+    }
+    // The shorter ones first: only bytes of 0 can still be different.
+    var ended = 0
+    for i in 0..n {
+        let size = (__load::<u64>(p + i * 24 + 8) >> 32) as i64
+        if size <= same {
+            let to = p + ended * 24
+            let word = __read::<__Word>(p + i * 24)
+            __write::<__Word>(p + i * 24, __read::<__Word>(to))
+            __write::<__Word>(to, word)
+            __store(to + 16, size)
+            ended += 1
+        }
+    }
+    __by_key(p, ended, room)
+    let from = p + ended * 24
+    let left = n - ended
+    if left == 0 { return (from, 0, same) }
+    let skip = __shared(from, left, same, 32)
+    for i in 0..left { __set_key(from + i * 24, skip) }
+    (from, left, skip)
+}
+/// Whether the bytes that n words hold are the same.
+fn __same_key(p: i64, n: i64) -> bool {
+    var i = 1
+    while i < n && __load::<u64>(p + i * 24 + 16) == __load::<u64>(p + 16) { i += 1 }
+    i >= n
+}
+fn __first_eight(text: i64) -> u64 {
+    __eight(__load::<i64>(text), __load::<i64>(text + 8))
+}
+fn __set_key(word: i64, skip: i64) {
+    __store(word + 16, __eight(__load::<i64>(word) + skip, (__load::<u64>(word + 8) >> 32) as i64 - skip))
+}
+/// Whether a goes before b, from the byte at `from` on.
+fn __later_less(a: __Word, b: __Word, from: i64) -> bool {
+    let (size, other) = ((a.sizes >> 32) as i64, (b.sizes >> 32) as i64)
+    var i = from
+    while i < size && i < other {
+        let (x, y) = (__eight(a.at + i, size - i), __eight(b.at + i, other - i))
+        if x != y { return x < y }
+        i += 8
+    }
+    size < other
+}
+/// How many bytes n texts share, if they share `known`. Their sizes are `shift` bits up.
+fn __shared(p: i64, n: i64, known: i64, shift: u64) -> i64 {
+    let first = __load::<i64>(p)
+    var end = (__load::<u64>(p + 8) >> shift) as i64
+    for i in 1..n {
+        let q = __load::<i64>(p + i * 24)
+        end = min(end, (__load::<u64>(p + i * 24 + 8) >> shift) as i64)
+        var at = known
+        while at < end {
+            if at + 8 <= end {
+                let other = __load::<u64>(first + at) ^ __load::<u64>(q + at)
+                if other != 0 { end = at + __low_zeros(other) as i64 / 8 }
+                at += 8
+            } else {
+                if __load::<u8>(first + at) != __load::<u8>(q + at) { end = at }
+                at += 1
+            }
+        }
+    }
+    end
+}
+/// The first bytes of n at p, up to eight, as a number that sorts like them.
+fn __eight(p: i64, n: i64) -> u64 {
+    if n <= 0 { return 0 }
+    var x: u64 = 0
+    // What follows a text may be read, but not from a page that may not exist.
+    if n >= 8 || p & 4095 <= 4088 {
+        x = __load::<u64>(p)
+    } else {
+        for i in 0..n { x |= (__load::<u8>(p, i) as u64) << (i * 8) as u64 }
+    }
+    if n < 8 { x &= !(!(0 as u64) << (n * 8) as u64) }
+    x = x >> 32 | x << 32
+    x = x >> 16 & 0x0000FFFF0000FFFF | (x & 0x0000FFFF0000FFFF) << 16
+    x >> 8 & 0x00FF00FF00FF00FF | (x & 0x00FF00FF00FF00FF) << 8
+}
+fn __by_key(p: i64, n: i64, room: i64) {
+    if __same_key(p, n) { return }
+    __quick_in::<__Word>(p, n, room, fn(a, b) { a.key < b.key })
+}
+/// How many splits in a row are more than bad luck.
+fn __splits(items: i64) -> i64 {
+    var n = items
+    var depth = 4
+    while n > 0 {
+        depth += 2
+        n >>= 1
+    }
+    depth
+}
+/// Sorts numbers as U, the signed whole number of the same size.
+fn __sort_bits<T, U>(mut xs: [T]) {
+    let n = len(xs)
+    if n <= __SHORT {
+        __short::<T, U>(mut xs)
+        return
+    }
+    if __is_float::<T>() {
+        // The same, but a NaN is never in order.
+        var i = 2
+        if __at(xs, 1) < __at(xs, 0) {
+            i = __run_end(xs, i, true)
+            while i < n && __at(xs, i) < __at(xs, i - 1) { i += 1 }
+            if i == n {
+                reverse(mut xs)
+                return
+            }
+        } else if __at(xs, 1) >= __at(xs, 0) {
+            i = __run_end(xs, i, false)
+            while i < n && __at(xs, i) >= __at(xs, i - 1) { i += 1 }
+            if i == n { return }
+        }
+    } else if __in_order_already(mut xs, true, __less) {
+        return
+    }
+    let p = __ptr(xs)
+    let how = __flips_here::<T, U>(p, n)
+    if n >= __FEW && __mostly_in_order::<T>(p, n) {
+        __flip::<U>(p, n, how)
+        let done = __few_astray::<U>(p, n)
+        __flip::<U>(p, n, how)
+        if done { return }
+    }
+    if __several(n, 1) && __crew_sort::<U>(p, n, how, __less, fn(p, n, room) { __digits_in::<U>(p, n, room) }, __raw_thread) { return }
+    __flip::<U>(p, n, how)
+    __all_digits::<U>(p, n)
+    __flip::<U>(p, n, how)
+}
+/// What `__flip` has to do with these numbers: nothing if none has its highest bit set.
+fn __flips_here<T, U>(p: i64, n: i64) -> i64 {
+    if __flips::<T>() == 0 { return 0 }
+    var i = 0
+    while i < n {
+        let end = min(i + 64, n)
+        var all = 0 as U
+        while i < end {
+            all |= __load::<U>(p, i)
+            i += 1
+        }
+        if all < 0 as U { return __flips::<T>() }
+    }
+    0
+}
+/// So many items are sorted without looking for more than the simplest, and so many numbers.
+const __HANDFUL: i64 = 20
+const __SHORT: i64 = 64
+/// Sorts up to `__SHORT` numbers.
+fn __short<T, U>(mut xs: [T]) {
+    let n = len(xs)
+    if n < 2 { return }
+    let p = __ptr(xs)
+    // One bit for each number that does not belong behind the one before it, the first of
+    // them highest. No branch depends on a number, so this costs one or two cycles for each.
+    var down: u64 = 0
+    for i in 1..n { down = down * 2 + !(__load::<T>(p, i) >= __load::<T>(p, i - 1)) as u64 }
+    if down == 0 { return }
+    let back = down + 1 == 1 << (n - 1) as u64
+    if back {
+        reverse(mut xs)
+        // Not so sure around what is not a number.
+        var fine = true
+        if __is_float::<T>() { for i in 1..n { fine = fine & (__load::<T>(p, i) >= __load::<T>(p, i - 1)) } }
+        if fine { return }
+    }
+    // Those before the first bit are in order.
+    if (back || count_ones(down) * 10 <= n) && __few_moves::<T, U>(p, n, n - 64 + __high_zeros(down) as i64) { return }
+    let how = __flips_here::<T, U>(p, n)
+    __flip::<U>(p, n, how)
+    __all_digits::<U>(p, n)
+    __flip::<U>(p, n, how)
+}
+/// Moves each number from `next` on to its place among those before it. False if that takes
+/// too long; then only some are in order.
+fn __few_moves<T, U>(p: i64, n: i64, next: i64) -> bool {
+    var moves = 0
+    for i in next..n {
+        let x = __load::<U>(p, i)
+        let key = __flipped::<T, U>(x)
+        var to = i
+        while to > 0 {
+            let y = __load::<U>(p, to - 1)
+            if key >= __flipped::<T, U>(y) { break }
+            __store(p, y, to)
+            to -= 1
+        }
+        if to < i {
+            __store(p, x, to)
+            moves += i - to
+            if moves > n * 4 { return false }
+        }
+    }
+    true
+}
+/// What `__flip` makes of one number.
+fn __flipped<T, U>(x: U) -> U {
+    let how = __flips::<T>()
+    let top = (__size_of::<U>() * 8 - 1) as U
+    if how == 0 { x } else if how == 1 { x ^ 1 as U << top } else { x ^ (x >> top & !(1 as U << top)) }
+}
+/// Sorts signed whole numbers that stand anywhere in memory.
+fn __all_digits<U>(p: i64, n: i64) {
+    if __optimized() && n < 18 {
+        __half::<U, U>(p, n, __less)
+    } else if __optimized() && n <= 32 {
+        let room: [i64; 32] = [0; 32]
+        __tiny::<U, U>(p, __addr(room), n, __less)
+    } else if n <= __FEW {
+        let room: [i64; __SHORT] = [0; __SHORT]
+        var (at, left) = (p, n)
+        while left > 32 {
+            // Only where the first few are close together or the same, many may be.
+            let (low, high) = __ends::<U>(at, 8)
+            if (high - low) as u64 >= 16 && __times_in::<U>(at, 8, low) < 3 { break }
+            let (least, most) = __ends::<U>(at, left)
+            if (most - least) as u64 < 16 {
+                __tally::<U>(at, left, least, most - least + 1, __addr(room))
+                return
+            }
+            let times = __times_in::<U>(at, left, least)
+            if times * (if left > __SHORT { 5 } else { 3 }) < left { break }
+            let k = __least_first::<U>(at, left, least)
+            at += k * __size_of::<U>()
+            left -= k
+        }
+        __quick_in::<U>(at, left, __addr(room), __less)
+    } else {
+        let size = __grouped(n) + __LEVELS * 2048
+        let room = __alloc(size)
+        __digits_in::<U>(p, n, room)
+        __free(room, size)
+    }
+}
+/// Bytes for the items of a group. After them come where groups start, and where they end
+/// on each level.
+fn __grouped(n: i64) -> i64 {
+    min(n, __GROUPED) * 8
+}
+fn __digits_in<U>(p: i64, n: i64, room: i64) {
+    let head: [i64; 3] = [p, n, n]
+    var xs = __read::<[U]>(__addr(head))
+    let starts = room + __grouped(n)
+    __digits(mut xs, 0, n, __splits(n), false, room, starts, starts + 2048)
+    __write::<[U]>(__addr(head), xs)
+}
+/// The least and the largest of n numbers.
+fn __ends<U>(p: i64, n: i64) -> (i64, i64) {
+    var least = __load::<U>(p)
+    var most = least
+    for i in 1..n {
+        let x = __load::<U>(p, i)
+        least = if x < least { x } else { least }
+        most = if x > most { x } else { most }
+    }
+    (least as i64, most as i64)
+}
+/// A look at some places: whether hardly any number is smaller than the one before it.
+fn __mostly_in_order<T>(p: i64, n: i64) -> bool {
+    let places = if n < 1024 { 32 } else { 128 }
+    let step = n / places
+    var wrong = 0
+    for i in 0..places { wrong += (__load::<T>(p, i * step + 1) < __load::<T>(p, i * step)) as i64 }
+    wrong * 10 <= places
+}
+/// Sorts numbers of which only a few are out of place: takes those out, sorts them, and
+/// puts them back in between. False if there are too many; then the order is any.
+fn __few_astray<U>(p: i64, n: i64) -> bool {
+    let most = n / 8
+    let size = most * __size_of::<U>()
+    let room = __alloc(size)
+    // The numbers in order move to the front. So the gap behind them always has as many
+    // places as were taken out, and what comes after it is untouched.
+    var (kept, out, row, i) = (0, 0, 0, 0)
+    // How many were taken out at once because the list starts again from below.
+    var again = 0
+    while i < n {
+        let x = __load::<U>(p, i)
+        let last = __load::<U>(p, max(kept - 1, 0))
+        let next = __load::<U>(p, min(i + 1, n - 1))
+        i += 1
+        if kept == 0 || x >= last && !(next < x && next >= last) {
+            __store(p, x, kept)
+            kept += 1
+            row = 0
+            continue
+        }
+        if out == most || out - again > i / 4 + 64 {
+            __memcpy(p + kept * __size_of::<U>(), room, out * __size_of::<U>())
+            __free(room, size)
+            return false
+        }
+        __store(room, x, out)
+        out += 1
+        row += 1
+        if row < 8 { continue }
+        row = 0
+        // Eight in a row: if more like them follow than are larger than them in front, the
+        // list starts again from below. Then those in front are the ones to take out.
+        let low = __load::<U>(room, out - 1)
+        var (from, to) = (0, kept)
+        while from < to {
+            let middle = (from + to) / 2
+            if __load::<U>(p, middle) > low { to = middle } else { from = middle + 1 }
+        }
+        let above = kept - from
+        if above > 64 && above <= most - out && i + above < n {
+            var fit = 0
+            for k in 0..16 { fit += (__load::<U>(p, i + k * above / 16) < __load::<U>(p, kept - 1 - above / 2)) as i64 }
+            if fit > 12 {
+                __memcpy(room + out * __size_of::<U>(), p + from * __size_of::<U>(), above * __size_of::<U>())
+                out += above
+                again += above
+                kept = from
+                continue
+            }
+        }
+        // Or are the last ones kept, up to eight, far too large?
+        for back in 2..min(kept + 2, 10) {
+            var fit = 0
+            for k in 1..9 { fit += (back > kept || __load::<U>(room, out - k) >= __load::<U>(p, kept - back)) as i64 }
+            if fit > 4 {
+                // Those go, and the eight get another try.
+                i -= 8
+                out -= 8
+                for k in 1..back { __store(room, __load::<U>(p, kept - k), out + k - 1) }
+                out += back - 1
+                kept -= back - 1
+                break
+            }
+        }
+    }
+    __all_digits::<U>(room, out)
+    var to = n
+    while out > 0 {
+        out -= 1
+        let x = __load::<U>(room, out)
+        while kept > 0 && __load::<U>(p, kept - 1) > x {
+            kept -= 1
+            to -= 1
+            __store(p, __load::<U>(p, kept), to)
+        }
+        to -= 1
+        __store(p, x, to)
+    }
+    __free(room, size)
+    true
+}
+const __FEW: i64 = 256
+const __SAMPLED: i64 = 2048
+const __GROUPED: i64 = 8192
+/// Grouping settles 6 bits or more on each level, so 64 bits need 11 levels. Grouping by
+/// length may need more in between, but hardly ever does.
+const __LEVELS: i64 = 12
+/// What one thread needs next to the list, for lists of any length.
+const __ROOM: i64 = 90112
+/// Turns numbers into signed ones with the same order, or back. 1: without a sign,
+/// 2: floats, whose negative numbers count backwards. NaN goes to one of the ends.
+fn __flip<U>(p: i64, n: i64, how: i64) {
+    if how == 0 { return }
+    let size = __size_of::<U>()
+    if how == 1 {
+        for i in 0..n { __store(p, __load::<U>(p, i) ^ (1 as U << (size * 8 - 1) as U), i) }
+    } else {
+        let all = !(1 as U << (size * 8 - 1) as U)
+        for i in 0..n {
+            let x = __load::<U>(p, i)
+            __store(p, x ^ (x >> (size * 8 - 1) as U & all), i)
+        }
+    }
+}
+/// Sorts numbers by up to 8 of the highest bits in which they differ, then each group.
+/// `heavy`: many of them are probably the same number.
+fn __digits<U>(mut xs: [U], from: i64, to: i64, depth: i64, heavy: bool, room: i64, starts: i64, ends: i64) {
+    let size = __size_of::<U>()
+    var (lo, hi, left, split) = (from, to, depth, heavy)
+    while hi - lo > __FEW {
+        if left == 0 {
+            __heap(mut xs, lo, hi, __less)
+            return
+        }
+        // No room for the ends of one more level.
+        if ends == starts + __LEVELS * 2048 { break }
+        left -= 1
+        let n = hi - lo
+        let a = __ptr(xs) + lo * size
+        let (least, most) = __ends::<U>(a, n)
+        if least == most { return }
+        if (most - least) as u64 < 128 {
+            __tally::<U>(a, n, least, most - least + 1, starts)
+            return
+        }
+        // If one group would get far more than its part, a step of quicksort is better, or
+        // to group by length. Looking for that pays off only for more than a few.
+        let digit = __digit(n)
+        var by_length = false
+        if split || __uneven::<U>(a, n, least, most, digit, false) {
+            var often = 0
+            for i in 0..64 { often += (__load::<U>(a, i * (n / 64)) as i64 == least) as i64 }
+            if often > 12 {
+                lo += __least_first::<U>(a, n, least)
+                split = false
+                continue
+            }
+            if n <= __FEW * 2 { break }
+            // If most are in the lowest group, those move to the front in one pass. They
+            // are often only a few different numbers.
+            let end = least + (1 << __group_shift(most - least, digit)) - 1
+            var low = 0
+            for i in 0..64 { low += (__load::<U>(a, i * (n / 64)) as i64 <= end) as i64 }
+            if !split && low > 32 {
+                var k = 0
+                for i in 0..n {
+                    let x = __load::<U>(a, i)
+                    __store(a, __load::<U>(a, k), i)
+                    __store(a, x, k)
+                    k += (x as i64 <= end) as i64
+                }
+                __digits(mut xs, lo + k, hi, left, false, room, starts, ends)
+                hi = lo + k
+                continue
+            }
+            by_length = !split && !__uneven::<U>(a, n, least, most, digit, true)
+            split = !by_length
+        }
+        if split {
+            if n <= __SAMPLED { break }
+            split = false
+            let (end, next) = __split(mut xs, lo, hi, __less)
+            if end - lo < hi - next {
+                __digits(mut xs, lo, end, left, false, room, starts, ends)
+                lo = next
+            } else {
+                __digits(mut xs, next, hi, left, false, room, starts, ends)
+                hi = end
+            }
+            continue
+        }
+        let low = if by_length { __length(least) } else { least }
+        let range = (if by_length { __length(most) } else { most }) - low
+        let shift = __group_shift(range, digit)
+        let groups = 1 << digit
+        // Two counts for each group: adding to the same one twice in a row is slow.
+        __memset(starts, 0, groups * 8)
+        __memset(ends, 0, groups * 8)
+        for i in 0..n / 2 {
+            let j = __group(__load::<U>(a, i * 2) as i64, low, shift, by_length)
+            __store(starts, __load::<i64>(starts, j) + 1, j)
+            let k = __group(__load::<U>(a, i * 2 + 1) as i64, low, shift, by_length)
+            __store(ends, __load::<i64>(ends, k) + 1, k)
+        }
+        if n & 1 == 1 {
+            let k = __group(__load::<U>(a, n - 1) as i64, low, shift, by_length)
+            __store(ends, __load::<i64>(ends, k) + 1, k)
+        }
+        var total = 0
+        for k in 0..groups {
+            let start = total
+            total += __load::<i64>(starts, k) + __load::<i64>(ends, k)
+            __store(starts, start, k)
+            __store(ends, total, k)
+        }
+        if n <= __GROUPED {
+            for i in 0..n {
+                let x = __load::<U>(a, i)
+                let k = __group(x as i64, low, shift, by_length)
+                let to = __load::<i64>(starts, k)
+                __store(starts, to + 1, k)
+                __store(room, x, to)
+            }
+            __memcpy(a, room, n * size)
+        } else {
+            // In place: what stands in a group's next free place swaps with the next
+            // free place of the group it belongs to. Each round puts most in place.
+            var again = true
+            while again {
+                again = false
+                for g in 0..groups {
+                    let end = __load::<i64>(ends, g)
+                    var i = __load::<i64>(starts, g)
+                    again = again || i < end
+                    while i < end {
+                        let x = __load::<U>(a, i)
+                        let k = __group(x as i64, low, shift, by_length)
+                        let to = __load::<i64>(starts, k)
+                        __store(starts, to + 1, k)
+                        __store(a, __load::<U>(a, to), i)
+                        __store(a, x, to)
+                        i += 1
+                    }
+                }
+            }
+        }
+        var at = 0
+        for k in 0..groups {
+            let end = __load::<i64>(ends, k)
+            // No group is that large by chance, so it is mostly one number.
+            if end - at > 1 { __digits(mut xs, lo + at, lo + end, left, end - at > n / 4, room, starts, ends + 2048) }
+            at = end
+        }
+        return
+    }
+    if split {
+        let (least, most) = __ends::<U>(__ptr(xs) + lo * size, hi - lo)
+        if least == most { return }
+    }
+    __quick(mut xs, lo, hi, left, room, __less)
+}
+/// How many of n numbers are x.
+fn __times_in<U>(p: i64, n: i64, x: i64) -> i64 {
+    var times = 0
+    for i in 0..n { times += (__load::<U>(p, i) as i64 == x) as i64 }
+    times
+}
+/// Moves the least of n numbers, which many of them are, to the front. Says how many.
+fn __least_first<U>(p: i64, n: i64, least: i64) -> i64 {
+    // The others move up, and the least number is written in front of them.
+    var k = n
+    var i = n
+    while i > 0 {
+        i -= 1
+        let x = __load::<U>(p, i)
+        __store(p, x, k - 1)
+        k -= (x as i64 != least) as i64
+    }
+    for i in 0..k { __store(p, least as U, i) }
+    k
+}
+/// Sorts numbers that differ from `low` by less than `range`: counts each, and writes them
+/// again. Two counts in turn, because adding to the same one twice in a row is slow.
+fn __tally<U>(a: i64, n: i64, low: i64, range: i64, counts: i64) {
+    __memset(counts, 0, range * 16)
+    for i in 0..n {
+        let k = (__load::<U>(a, i) as i64 - low) * 2 + (i & 1)
+        __store(counts, __load::<i64>(counts, k) + 1, k)
+    }
+    var i = 0
+    for k in 0..range {
+        let end = i + __load::<i64>(counts, k * 2) + __load::<i64>(counts, k * 2 + 1)
+        while i < end {
+            __store(a, (low + k) as U, i)
+            i += 1
+        }
+    }
+}
+/// How many bits to group this many items by.
+fn __digit(items: i64) -> i64 {
+    if items < 1024 { 6 } else if items < 4096 { 7 } else { 8 }
+}
+/// How far to shift so that only the highest bits of numbers up to `range` are left.
+fn __group_shift(range: i64, digit: i64) -> u64 {
+    max(64 - digit - __high_zeros(range), 0) as u64
+}
+/// The group of a number, by its value or by its length.
+fn __group(x: i64, low: i64, shift: u64, by_length: bool) -> i64 {
+    (((if by_length { __length(x) } else { x }) - low) as u64 >> shift) as i64
+}
+/// A number with the same order that grows like the logarithm: how many bits x has, and
+/// then its highest ones. For numbers of which most are small, but not all.
+fn __length(x: i64) -> i64 {
+    let sign = x >> 63
+    let size = (x ^ sign) + 1
+    let zeros = __high_zeros(size)
+    ((63 - zeros << 56) + ((size as u64) << zeros as u64 >> 7) as i64) ^ sign
+}
+/// Whether more than 12 of 64 items belong in the same group.
+fn __uneven<U>(a: i64, n: i64, least: i64, most: i64, digit: i64, by_length: bool) -> bool {
+    let low = if by_length { __length(least) } else { least }
+    let range = (if by_length { __length(most) } else { most }) - low
+    if range == 0 { return true }
+    let shift = __group_shift(range, digit)
+    var seen: [u8; 256] = [0; 256]
+    var top: u8 = 0
+    for i in 0..64 {
+        let k = __group(__load::<U>(a, i * (n / 64)) as i64, low, shift, by_length)
+        seen[k] += 1
+        top = max(top, seen[k])
+    }
+    top > 12
+}
+// ---- sorting on several cores ----
+// A crew of threads puts the items of a long list into ranges, by comparing them with
+// some samples, and then sorts the ranges. That needs memory for a second list. The
+// threads touch nothing but the lists, so they need no state and work in programs
+// without `std/thread` too.
+
+/// Whether sorting n items on several cores is worth it here. `weight` says how much
+/// longer than a number one of them takes.
+fn __several(n: i64, weight: i64) -> bool {
+    if !__crews() { return false }
+    if n * weight < 150000 || __atomic_load(__rt() + __AT_CREW_BUSY) != 0 { return false }
+    let score = __cpu_score()
+    // In ns. One item of a long list takes about as long as one of the trial. A crew does
+    // 1.7 times the work, because it moves all items more often and shares the way to the
+    // memory, and needs a millisecond to get going. It must save a fifth.
+    let alone = n * weight * __load::<i64>(__rt() + __AT_TRIAL_TIME) / 1024
+    let crew = alone * 17 / score + __load::<i64>(__rt() + __AT_START_TIME) + 1000000
+    crew < alone / 5 * 4
+}
+/// 10 points for each core that sorts at full speed while all others do too. Slower
+/// cores, two that share one core's parts, and other programs at work count for less.
+fn __cpu_score() -> i64 {
+    let rt = __rt()
+    let known = __atomic_load(rt + __AT_SCORE)
+    if known != 0 { return known }
+    let said = __said_score()
+    if said > 0 {
+        // Typical times, because nothing is measured now.
+        __store(rt + __AT_START_TIME, 100000)
+        __store(rt + __AT_TRIAL_TIME, 24000)
+        __atomic_swap(rt + __AT_SCORE, said)
+        return said
+    }
+    let count = min(__cores(), 64)
+    var score = 10
+    // For each thread the numbers, a second place for them, and counts.
+    let each = 24576
+    let block = __pages(count * each)
+    if count > 1 && block != 0 {
+        let alone = __trial(block)
+        let began = __nanos()
+        let started: [i64; 1] = [0]
+        let at = __addr(started)
+        __together(count, fn(me, total) {
+            let mine = block + me * each
+            __store(at, total)
+            let start = __nanos()
+            let took = __trial(mine)
+            __store(mine, start)
+            __store(mine + 8, took)
+        }, __raw_thread)
+        var last = began
+        var sum = 0
+        for me in 0..started[0] {
+            last = max(last, __load::<i64>(block + me * each))
+            sum += alone * 10 / max(__load::<i64>(block + me * each + 8), 1)
+        }
+        __store(rt + __AT_START_TIME, last - began)
+        __store(rt + __AT_TRIAL_TIME, alone)
+        score = max(sum, 10)
+    }
+    if block != 0 { __syscall(11, block, count * each) }
+    __atomic_swap(rt + __AT_SCORE, score)
+    score
+}
+/// The number in CLAUDIUM_CPU_SCORE, or 0.
+fn __said_score() -> i64 {
+    let name = "CLAUDIUM_CPU_SCORE="
+    let args = __load::<i64>(__rt() + 24)
+    if args == 0 { return 0 }
+    // The system keeps the environment after the arguments.
+    var at = args + (__load::<i64>(__rt() + 16) + 1) * 8
+    while __load::<i64>(at) != 0 {
+        let s = __load::<i64>(at)
+        var i = 0
+        while i < len(name) && __load::<u8>(s, i) == name[i] { i += 1 }
+        if i == len(name) {
+            var n = 0
+            while n < 100000 && __load::<u8>(s, i) >= '0' && __load::<u8>(s, i) <= '9' {
+                n = n * 10 + (__load::<u8>(s, i) - '0') as i64
+                i += 1
+            }
+            return n
+        }
+        at += 8
+    }
+    0
+}
+/// How long it takes to put 1024 numbers in order by their lowest 32 bits, in ns: the
+/// middle one of three times. Like a real sort it counts, looks up and moves items.
+fn __trial(at: i64) -> i64 {
+    let (other, counts) = (at + 8192, at + 16384)
+    var x: u64 = 88172645463325252
+    var times: [i64; 3] = [0; 3]
+    for k in 0..3 {
+        for i in 0..1024 {
+            x ^= x << 13
+            x ^= x >> 7
+            x ^= x << 17
+            __store(at, x as i64, i)
+        }
+        let start = __nanos()
+        var (from, to) = (at, other)
+        for pass in 0..4 {
+            __memset(counts, 0, 2056)
+            for i in 0..1024 {
+                let d = __load::<i64>(from, i) >> pass * 8 & 255
+                __store(counts, __load::<i64>(counts, d + 1) + 1, d + 1)
+            }
+            for d in 1..256 { __store(counts, __load::<i64>(counts, d) + __load::<i64>(counts, d - 1), d) }
+            for i in 0..1024 {
+                let v = __load::<i64>(from, i)
+                let d = v >> pass * 8 & 255
+                let place = __load::<i64>(counts, d)
+                __store(counts, place + 1, d)
+                __store(to, v, place)
+            }
+            from = at + other - from
+            to = at + other - to
+        }
+        times[k] = __nanos() - start
+        var i = k
+        while i > 0 && times[i] < times[i - 1] {
+            let t = times[i]
+            times[i] = times[i - 1]
+            times[i - 1] = t
+            i -= 1
+        }
+    }
+    max(times[1], 1)
+}
+fn __nanos() -> i64 {
+    let t: [i64; 2] = [0; 2]
+    __syscall(228, 1, __addr(t))
+    t[0] * 1000000000 + t[1]
+}
+/// How many CPU cores this program may use.
+fn __cores() -> i64 {
+    let mask: [i64; 16] = [0; 16]
+    __syscall(204, 0, 128, __addr(mask))
+    var count = 0
+    for m in mask {
+        var left = m
+        while left != 0 {
+            left &= left - 1
+            count += 1
+        }
+    }
+    max(count, 1)
+}
+/// Memory straight from the system, or 0.
+fn __pages(size: i64) -> i64 {
+    let p = __syscall(9, 0, size, 3, 34, -1, 0)
+    if p < 0 && p > -4096 { 0 } else { p }
+}
+/// Runs work(0, total) here and work(1, total) and so on at the same time on other
+/// threads, and returns when all are done. The total is lower than `count` if the system
+/// does not start as many. `start` gets the code, its argument and the top of a stack.
+fn __together(count: i64, work: fn(i64, i64), start: fn(i64, i64, i64) -> i64) {
+    // First the signal to begin, which is the total, and the work. Then for each thread
+    // whether it runs, where all this is, and its number. Last the stacks.
+    let own_stacks = __os() < 2
+    let stacks = 4096 + (count * 32 + 4095 & -4096)
+    let size = if own_stacks { stacks + count * 262144 } else { stacks }
+    let at = __pages(size)
+    if at == 0 {
+        work(0, 1)
+        return
+    }
+    __store(at + 8, __addr(work))
+    let body = fn(slot: i64) { __crew_thread(slot) }
+    let code = __load::<i64>(__addr(body))
+    var total = 1
+    for i in 1..count {
+        let slot = at + 4096 + total * 32
+        __store(slot, 1)
+        __store(slot + 8, at)
+        __store(slot + 16, total)
+        if start(code, slot, at + stacks + (total + 1) * 262144) < 0 {
+            __store(slot, 0)
+            break
+        }
+        total += 1
+    }
+    __atomic_swap(at, total)
+    __syscall(202, at, 129, 2147483647)
+    work(0, total)
+    for i in 1..total {
+        while true {
+            let runs = __atomic_load(at + 4096 + i * 32)
+            if runs == 0 { break }
+            __syscall(202, at + 4096 + i * 32, 0, runs, 0)
+        }
+    }
+    __syscall(11, at, size)
+}
+fn __crew_thread(slot: i64) {
+    let at = __load::<i64>(slot + 8)
+    while __atomic_load(at) == 0 { __syscall(202, at, 128, 0, 0) }
+    __deref::<fn(i64, i64)>(__load::<i64>(at + 8))(__load::<i64>(slot + 16), __atomic_load(at))
+    // Linux clears the slot itself once such a thread is off its stack.
+    if __load::<i64>(slot + 24) == 1 { __syscall(60, 0) }
+    __atomic_swap(slot, 0)
+    __syscall(202, slot, 1, 1)
+}
+/// A thread without a state of its own.
+fn __raw_thread(code: i64, slot: i64, stack: i64) -> i64 {
+    if __os() >= 2 { return __syscall(1001, code, slot) }
+    __store(slot + 24, 1)
+    __store(stack - 16, code)
+    __store(stack - 8, slot)
+    // Everything in common, and its number in the slot until it ends.
+    __clone(0x350F00, stack - 16, slot, slot)
+}
+/// What a crew shares: the step it is at, then for each of three steps how many pieces
+/// were taken and how many are done.
+struct __Crew {
+    step: i64
+    taken: [i64; 3]
+    done: [i64; 3]
+    items: i64
+    n: i64
+    how: i64
+    pieces: i64
+    ranges: i64
+    /// For each piece and range: how many items, later where the next one goes.
+    counts: i64
+    /// Samples, then the tree made of them, and where ranges start.
+    firsts: i64
+    starts: i64
+    /// The range of each item, and room for all items.
+    marks: i64
+    other: i64
+    rooms: i64
+}
+/// Sorts n items with a crew. False if one is at work already or memory is short.
+/// `part` sorts n items at p the same way, with some room.
+fn __crew_sort<T>(items: i64, n: i64, how: i64, less: fn(T, T) -> bool, part: fn(i64, i64, i64), start: fn(i64, i64, i64) -> i64) -> bool {
+    let busy = __rt() + __AT_CREW_BUSY
+    if __atomic_cas(busy, 0, 1) != 0 { return false }
+    let size = __size_of::<T>()
+    let count = min(__cores(), 64)
+    // More ranges than threads, because some turn out larger than others, and so many
+    // that one fits into the part of the cache that a core has for itself.
+    var ranges = 32
+    while ranges < 256 && (ranges < count * 8 || n / ranges * size > 131072) { ranges *= 2 }
+    let pieces = count * 4
+    let counts = pieces * ranges * 8
+    let samples = ranges * 9 * size + 4095 & -4096
+    let marks = n + 4095 & -4096
+    let whole = counts + samples + 4096 + count * __ROOM + marks + n * size
+    let block = __pages(whole)
+    if block == 0 {
+        __atomic_swap(busy, 0)
+        return false
+    }
+    let c = __Crew {
+        step: 0, taken: [0; 3], done: [0; 3], items: items, n: n, how: how, pieces: pieces, ranges: ranges,
+        counts: block, firsts: block + counts, starts: block + counts + samples, rooms: block + counts + samples + 4096,
+        marks: block + counts + samples + 4096 + count * __ROOM, other: block + counts + samples + 4096 + count * __ROOM + marks,
+    }
+    // Large pages where Linux has them: the room for all items is touched only once.
+    if __os() < 2 { __syscall(28, c.other + 2097151 & -2097152, n * size & -2097152, 14) }
+    var x: u64 = 88172645463325252
+    for i in 0..ranges * 8 {
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        __memcpy(c.firsts + i * size, items + (x % n as u64) as i64 * size, size)
+    }
+    __flip_some::<T>(c.firsts, ranges * 8, how)
+    part(c.firsts, ranges * 8, c.rooms)
+    // With only a few different items, one core has little to do but to read the list.
+    var same = 0
+    for i in 1..ranges * 8 { same += !less(__deref::<T>(c.firsts, i - 1), __deref::<T>(c.firsts, i)) as i64 }
+    if same > ranges * 6 {
+        __syscall(11, block, whole)
+        __atomic_swap(busy, 0)
+        return false
+    }
+    // The first item of each range but the first, as a tree: below number k are the
+    // numbers 2k and 2k + 1. So finding a range takes no branch that depends on items.
+    let tree = c.firsts + ranges * 8 * size
+    var (row, step) = (1, ranges)
+    while row < ranges {
+        for i in 0..row { __memcpy(tree + (row + i) * size, c.firsts + (i * step + step / 2) * 8 * size, size) }
+        row *= 2
+        step /= 2
+    }
+    let at = __addr(c)
+    __together(count, fn(me, _) { __crew_work::<T>(at, me, less, part) }, start)
+    __syscall(11, block, whole)
+    __atomic_swap(busy, 0)
+    true
+}
+fn __crew_work<T>(at: i64, me: i64, less: fn(T, T) -> bool, part: fn(i64, i64, i64)) {
+    let size = __size_of::<T>()
+    // A copy: only what follows the first seven numbers is read from it.
+    let c = __deref::<__Crew>(at)
+    let (items, other, marks, ranges) = (c.items, c.other, c.marks, c.ranges)
+    let tree = c.firsts + ranges * 8 * size
+    for step in 0..3 {
+        let total = if step == 2 { ranges } else { c.pieces }
+        while true {
+            let k = __atomic_add(at + 8 + step * 8, 1)
+            if k >= total { break }
+            let (from, to) = (c.n * k / total, c.n * (k + 1) / total)
+            let counts = c.counts + k * ranges * 8
+            if step == 0 {
+                __flip_some::<T>(items + from * size, to - from, c.how)
+                var i = from
+                // Four at a time, because each step waits for the one before it.
+                if __optimized() && (__number::<T>(8) || __number::<T>(4)) {
+                    while i + 4 <= to {
+                        var (a, b, c, d) = (1, 1, 1, 1)
+                        while a < ranges {
+                            a = a * 2 + !less(__deref::<T>(items, i), __deref::<T>(tree, a)) as i64
+                            b = b * 2 + !less(__deref::<T>(items, i + 1), __deref::<T>(tree, b)) as i64
+                            c = c * 2 + !less(__deref::<T>(items, i + 2), __deref::<T>(tree, c)) as i64
+                            d = d * 2 + !less(__deref::<T>(items, i + 3), __deref::<T>(tree, d)) as i64
+                        }
+                        // With its size in the type, it is no list and takes no memory from the heap.
+                        let found: [i64; 4] = [a - ranges, b - ranges, c - ranges, d - ranges]
+                        for j in 0..4 {
+                            __store(marks, found[j] as u8, i + j)
+                            __store(counts, __load::<i64>(counts, found[j]) + 1, found[j])
+                        }
+                        i += 4
+                    }
+                }
+                while i < to {
+                    var r = 1
+                    while r < ranges { r = r * 2 + !less(__deref::<T>(items, i), __deref::<T>(tree, r)) as i64 }
+                    r -= ranges
+                    __store(marks, r as u8, i)
+                    __store(counts, __load::<i64>(counts, r) + 1, r)
+                    i += 1
+                }
+            } else if step == 1 {
+                for i in from..to {
+                    let r = __load::<u8>(marks, i) as i64
+                    let place = __load::<i64>(counts, r)
+                    __store(counts, place + 1, r)
+                    __write::<T>(other + place * size, __read::<T>(items + i * size))
+                }
+            } else {
+                let start = __load::<i64>(c.starts, k)
+                let n = __load::<i64>(c.starts, k + 1) - start
+                let p = items + start * size
+                __memcpy(p, other + start * size, n * size)
+                part(p, n, c.rooms + me * __ROOM)
+                __flip_some::<T>(p, n, c.how)
+            }
+            if __atomic_add(at + 32 + step * 8, 1) == total - 1 {
+                if step == 0 {
+                    var sum = 0
+                    for r in 0..ranges {
+                        __store(c.starts, sum, r)
+                        for piece in 0..c.pieces {
+                            let one = c.counts + (piece * ranges + r) * 8
+                            let k = __load::<i64>(one)
+                            __store(one, sum)
+                            sum += k
+                        }
+                    }
+                    __store(c.starts, sum, ranges)
+                }
+                __atomic_swap(at, step + 1)
+                __syscall(202, at, 129, 2147483647)
+            }
+        }
+        while __atomic_load(at) == step { __syscall(202, at, 128, step, 0) }
+    }
+}
+/// `__flip` for items that are numbers.
+fn __flip_some<T>(p: i64, n: i64, how: i64) {
+    if __number::<T>(8) || __number::<T>(4) { __flip::<T>(p, n, how) }
+}
+/// `__quick` for n items that stand anywhere in memory.
+fn __quick_in<T>(p: i64, n: i64, room: i64, less: fn(T, T) -> bool) {
+    // A list that owns nothing: it is put back where nobody looks.
+    let head: [i64; 3] = [p, n, n]
+    var xs = __read::<[T]>(__addr(head))
+    __quick(mut xs, 0, n, __splits(n), room, less)
+    __write::<[T]>(__addr(head), xs)
+}
+/// Sorts a part of a list. Nothing before it is larger than any of it.
+fn __quick<T>(mut xs: [T], from: i64, to: i64, depth: i64, room: i64, less: fn(T, T) -> bool) {
+    var (lo, hi, left) = (from, to, depth)
+    var few = if __optimized() && (__size_is::<T>(8) || __size_is::<T>(4)) { __SHORT } else { 24 }
+    while hi - lo > few {
+        if left == 0 {
+            __heap(mut xs, lo, hi, less)
+            return
+        }
+        left -= 1
+        let (end, next) = __split(mut xs, lo, hi, less)
+        // If many are equal, splitting takes out more of them.
+        if end == lo && next > lo + 1 { few = min(few, 32) }
+        if end - lo < hi - next {
+            __quick(mut xs, lo, end, left, room, less)
+            lo = next
+        } else {
+            __quick(mut xs, next, hi, left, room, less)
+            hi = end
+        }
+    }
+    if __is_soa(xs) {
+        for i in lo + 1..hi { __insert(mut xs, i, less) }
+    } else if __optimized() && __size_is::<T>(8) {
+        __tiny::<T, i64>(__ptr(xs) + lo * 8, room, hi - lo, less)
+    } else if __optimized() && __size_is::<T>(4) {
+        __tiny::<T, i32>(__ptr(xs) + lo * 4, room, hi - lo, less)
+    } else {
+        let from = __ptr(xs) + lo * __size_of::<T>()
+        __one_by_one::<T>(from, from + __size_of::<T>(), __ptr(xs) + hi * __size_of::<T>(), less)
+    }
+}
+/// Sorts items by moving each to its place among those before it. They stand from `from`
+/// to `end`, those before `next` in order already. Addresses instead of positions, because LLVM makes shorter loops of them.
+fn __one_by_one<T>(from: i64, next: i64, end: i64, less: fn(T, T) -> bool) {
+    let size = __size_of::<T>()
+    var at = next
+    while at < end {
+        if less(__deref::<T>(at), __deref::<T>(at - size)) {
+            let x = __read::<T>(at)
+            var to = at
+            // The first step is known already.
+            while true {
+                __write::<T>(to, __read::<T>(to - size))
+                to -= size
+                if to == from || !less(x, __deref::<T>(to - size)) { break }
+            }
+            __write::<T>(to, x)
+        }
+        at += size
+    }
+}
+/// Moves what goes before some middle item to the front. Says where that part ends and
+/// where the rest starts; what is between them is in its place.
+fn __split<T>(mut xs: [T], lo: i64, hi: i64, less: fn(T, T) -> bool) -> (i64, i64) {
+    let e = (hi - lo) / 8
+    let middle = __middle(xs, lo, lo + e * 4, lo + e * 7, e, less)
+    if middle != lo { __swap(mut xs, lo, middle) }
+    let p = __take(mut xs, lo)
+    // Nothing before lo is larger than this part. If the pivot equals the item there,
+    // take all of its equals out in one pass.
+    if lo > 0 && !less(__at(xs, lo - 1), p) {
+        var m = lo + 1
+        for i in lo + 1..hi {
+            let same = !less(p, __at(xs, i))
+            __swap(mut xs, i, m)
+            m += same as i64
+        }
+        __init(mut xs, lo, p)
+        return (lo, m)
+    }
+    // The first item leaves a gap, through which the others move in a circle:
+    // two moves for each instead of the three of a swap, and no branch.
+    let first = __take(mut xs, lo + 1)
+    var (m, gap) = (lo + 1, lo + 1)
+    // Two in each round, which is measurably faster.
+    while gap + 2 < hi {
+        let small = less(__at(xs, gap + 1), p)
+        __init(mut xs, gap, __take(mut xs, m))
+        __init(mut xs, m, __take(mut xs, gap + 1))
+        m += small as i64
+        let small = less(__at(xs, gap + 2), p)
+        __init(mut xs, gap + 1, __take(mut xs, m))
+        __init(mut xs, m, __take(mut xs, gap + 2))
+        m += small as i64
+        gap += 2
+    }
+    if gap + 1 < hi {
+        let small = less(__at(xs, gap + 1), p)
+        __init(mut xs, gap, __take(mut xs, m))
+        __init(mut xs, m, __take(mut xs, gap + 1))
+        m += small as i64
+        gap += 1
+    }
+    let small = less(first, p)
+    __init(mut xs, gap, __take(mut xs, m))
+    __init(mut xs, m, first)
+    m += small as i64
+    __init(mut xs, lo, p)
+    m -= 1
+    if m != lo { __swap(mut xs, lo, m) }
+    (m, m + 1)
+}
+/// Sorts up to 64 small items with few branches that depend on them: from 18 on both
+/// halves, from 33 on each quarter, which are then joined. `room` has room for all. U is a
+/// number as large as T.
+fn __tiny<T, U>(at: i64, room: i64, n: i64, less: fn(T, T) -> bool) {
+    if n < 18 {
+        __half::<T, U>(at, n, less)
+    } else if n <= 32 {
+        __two_halves::<T, U>(at, room, n, less)
+        __memcpy(at, room, n * __size_of::<T>())
+    } else {
+        let half = n / 2
+        let bytes = half * __size_of::<T>()
+        __two_halves::<T, U>(at, room, half, less)
+        __two_halves::<T, U>(at + bytes, room + bytes, n - half, less)
+        __join_halves::<T, U>(room, at, n, less)
+    }
+}
+fn __two_halves<T, U>(at: i64, room: i64, n: i64, less: fn(T, T) -> bool) {
+    __half::<T, U>(at, n / 2, less)
+    __half::<T, U>(at + n / 2 * __size_of::<T>(), n - n / 2, less)
+    __join_halves::<T, U>(at, room, n, less)
+}
+/// Sorts up to 17 items: the first 13, 9, 7 or 4 by the shortest known list of swaps
+/// that puts that many in order, whatever they are, and the others one by one.
+fn __half<T, U>(a: i64, n: i64, less: fn(T, T) -> bool) {
+    var sorted = 1
+    if n >= 13 {
+        sorted = 13
+        __in_order::<T, U>(a, 0, 12, less); __in_order::<T, U>(a, 1, 10, less); __in_order::<T, U>(a, 2, 9, less); __in_order::<T, U>(a, 3, 7, less); __in_order::<T, U>(a, 5, 11, less); __in_order::<T, U>(a, 6, 8, less)
+        __in_order::<T, U>(a, 1, 6, less); __in_order::<T, U>(a, 2, 3, less); __in_order::<T, U>(a, 4, 11, less); __in_order::<T, U>(a, 7, 9, less); __in_order::<T, U>(a, 8, 10, less); __in_order::<T, U>(a, 0, 4, less)
+        __in_order::<T, U>(a, 1, 2, less); __in_order::<T, U>(a, 3, 6, less); __in_order::<T, U>(a, 7, 8, less); __in_order::<T, U>(a, 9, 10, less); __in_order::<T, U>(a, 11, 12, less); __in_order::<T, U>(a, 4, 6, less)
+        __in_order::<T, U>(a, 5, 9, less); __in_order::<T, U>(a, 8, 11, less); __in_order::<T, U>(a, 10, 12, less); __in_order::<T, U>(a, 0, 5, less); __in_order::<T, U>(a, 3, 8, less); __in_order::<T, U>(a, 4, 7, less)
+        __in_order::<T, U>(a, 6, 11, less); __in_order::<T, U>(a, 9, 10, less); __in_order::<T, U>(a, 0, 1, less); __in_order::<T, U>(a, 2, 5, less); __in_order::<T, U>(a, 6, 9, less); __in_order::<T, U>(a, 7, 8, less)
+        __in_order::<T, U>(a, 10, 11, less); __in_order::<T, U>(a, 1, 3, less); __in_order::<T, U>(a, 2, 4, less); __in_order::<T, U>(a, 5, 6, less); __in_order::<T, U>(a, 9, 10, less); __in_order::<T, U>(a, 1, 2, less)
+        __in_order::<T, U>(a, 3, 4, less); __in_order::<T, U>(a, 5, 7, less); __in_order::<T, U>(a, 6, 8, less); __in_order::<T, U>(a, 2, 3, less); __in_order::<T, U>(a, 4, 5, less); __in_order::<T, U>(a, 6, 7, less)
+        __in_order::<T, U>(a, 8, 9, less); __in_order::<T, U>(a, 3, 4, less); __in_order::<T, U>(a, 5, 6, less)
+    } else if n >= 9 {
+        sorted = 9
+        __in_order::<T, U>(a, 0, 3, less); __in_order::<T, U>(a, 1, 7, less); __in_order::<T, U>(a, 2, 5, less); __in_order::<T, U>(a, 4, 8, less); __in_order::<T, U>(a, 0, 7, less); __in_order::<T, U>(a, 2, 4, less)
+        __in_order::<T, U>(a, 3, 8, less); __in_order::<T, U>(a, 5, 6, less); __in_order::<T, U>(a, 0, 2, less); __in_order::<T, U>(a, 1, 3, less); __in_order::<T, U>(a, 4, 5, less); __in_order::<T, U>(a, 7, 8, less)
+        __in_order::<T, U>(a, 1, 4, less); __in_order::<T, U>(a, 3, 6, less); __in_order::<T, U>(a, 5, 7, less); __in_order::<T, U>(a, 0, 1, less); __in_order::<T, U>(a, 2, 4, less); __in_order::<T, U>(a, 3, 5, less)
+        __in_order::<T, U>(a, 6, 8, less); __in_order::<T, U>(a, 2, 3, less); __in_order::<T, U>(a, 4, 5, less); __in_order::<T, U>(a, 6, 7, less); __in_order::<T, U>(a, 1, 2, less); __in_order::<T, U>(a, 3, 4, less)
+        __in_order::<T, U>(a, 5, 6, less)
+    } else if n >= 7 {
+        sorted = 7
+        __in_order::<T, U>(a, 0, 6, less); __in_order::<T, U>(a, 2, 3, less); __in_order::<T, U>(a, 4, 5, less); __in_order::<T, U>(a, 0, 2, less); __in_order::<T, U>(a, 1, 4, less); __in_order::<T, U>(a, 3, 6, less)
+        __in_order::<T, U>(a, 0, 1, less); __in_order::<T, U>(a, 2, 5, less); __in_order::<T, U>(a, 3, 4, less); __in_order::<T, U>(a, 1, 2, less); __in_order::<T, U>(a, 4, 6, less); __in_order::<T, U>(a, 2, 3, less)
+        __in_order::<T, U>(a, 4, 5, less); __in_order::<T, U>(a, 1, 2, less); __in_order::<T, U>(a, 3, 4, less); __in_order::<T, U>(a, 5, 6, less)
+    } else if n >= 4 {
+        sorted = 4
+        __in_order::<T, U>(a, 0, 2, less); __in_order::<T, U>(a, 1, 3, less); __in_order::<T, U>(a, 0, 1, less); __in_order::<T, U>(a, 2, 3, less); __in_order::<T, U>(a, 1, 2, less)
+    }
+    if n < 13 {
+        // Up to three more: going past all is as fast as one branch that goes wrong.
+        if __number::<T>(8) {
+            for i in sorted..n { __last_in::<T>(a, i, less) }
+            return
+        } else if __number::<T>(4) {
+            for i in sorted..n { __last_in::<T>(a, i, less) }
+            return
+        }
+    }
+    for i in sorted..n {
+        let x = __load::<U>(a, i)
+        var to = i
+        // Moved along while comparing, so that `less` sees it where it is.
+        while to > 0 && less(__deref::<T>(a, to), __deref::<T>(a, to - 1)) {
+            __store(a, __load::<U>(a, to - 1), to)
+            to -= 1
+            __store(a, x, to)
+        }
+    }
+}
+/// Puts number i in its place among those before it, which are in order. The only branch is
+/// one that the CPU mostly guesses right: hardly any belongs there already, or most do.
+fn __last_in<T>(a: i64, i: i64, less: fn(T, T) -> bool) {
+    var x = __load::<T>(a, i)
+    if !less(x, __load::<T>(a, i - 1)) { return }
+    for j in 0..i {
+        let y = __load::<T>(a, j)
+        let before = less(x, y)
+        __store(a, if before { x } else { y }, j)
+        x = if before { y } else { x }
+    }
+    __store(a, x, i)
+}
+fn __in_order<T, U>(a: i64, i: i64, j: i64, less: fn(T, T) -> bool) {
+    let (x, y) = (__load::<U>(a, i), __load::<U>(a, j))
+    let swap = less(__deref::<T>(a, j), __deref::<T>(a, i))
+    __store(a, if swap { y } else { x }, i)
+    __store(a, if swap { x } else { y }, j)
+}
+/// Joins the two sorted halves of `from` in `to`, from both ends at once, so that
+/// neither half can run out.
+fn __join_halves<T, U>(from: i64, to: i64, n: i64, less: fn(T, T) -> bool) {
+    let half = n / 2
+    var (l, r, l_end, r_end) = (0, half, half - 1, n - 1)
+    for i in 0..half {
+        let right = less(__deref::<T>(from, r), __deref::<T>(from, l))
+        let (x, y) = (__load::<U>(from, l), __load::<U>(from, r))
+        __store(to, if right { y } else { x }, i)
+        r += right as i64
+        l += !right as i64
+        let left = less(__deref::<T>(from, r_end), __deref::<T>(from, l_end))
+        let (x, y) = (__load::<U>(from, l_end), __load::<U>(from, r_end))
+        __store(to, if left { x } else { y }, n - 1 - i)
+        l_end -= left as i64
+        r_end -= !left as i64
+    }
+    if n & 1 == 1 {
+        let right = l > l_end
+        __store(to, __load::<U>(from, if right { r } else { l }), half)
+        r += right as i64
+        l += !right as i64
+    }
+    // A `less` that contradicts itself could lose items. They are all still here.
+    if l != l_end + 1 || r != r_end + 1 { __memcpy(to, from, n * __size_of::<T>()) }
+}
+/// Which of three items is the middle one. With 8 or more items after each, each of
+/// the three is itself the middle one of three of those.
+fn __middle<T>(xs: [T], a: i64, b: i64, c: i64, n: i64, less: fn(T, T) -> bool) -> i64 {
+    if n >= 8 {
+        let e = n / 8
+        return __middle(xs, __middle(xs, a, a + e * 4, a + e * 7, e, less), __middle(xs, b, b + e * 4, b + e * 7, e, less), __middle(xs, c, c + e * 4, c + e * 7, e, less), 0, less)
+    }
+    let (x, y, z) = (less(__at(xs, a), __at(xs, b)), less(__at(xs, a), __at(xs, c)), less(__at(xs, b), __at(xs, c)))
+    let other = if z != x { c } else { b }
+    if x != y { a } else { other }
+}
+fn __heap<T>(mut xs: [T], lo: i64, hi: i64, less: fn(T, T) -> bool) {
+    let n = hi - lo
+    var start = n / 2
+    var end = n
+    while end > 1 {
+        if start > 0 {
+            start -= 1
+        } else {
+            end -= 1
+            __swap(mut xs, lo, lo + end)
+        }
+        var i = start
+        while true {
+            var c = i * 2 + 1
+            if c >= end { break }
+            if c + 1 < end && less(__at(xs, lo + c), __at(xs, lo + c + 1)) { c += 1 }
+            if !less(__at(xs, lo + i), __at(xs, lo + c)) { break }
+            __swap(mut xs, lo + i, lo + c)
+            i = c
+        }
+    }
+}
+
+// ---- strings ----
+
+/// Makes room for `need` bytes. A new text gets them without the detour over `__realloc`.
+fn __room(mut s: str, need: i64) {
+    if need <= __cap(s) { return }
+    if __cap(s) + len(s) != 0 || need > 1024 {
+        __grow_str(mut s, need)
+        return
+    }
+    let cap = (need + 7) & -8
+    __set(s, __alloc(cap), 0, cap)
+}
+fn __push_raw(mut s: str, p: i64, n: i64) {
+    let old = len(s)
+    __room(mut s, old + n)
+    __memcpy(__ptr(s) + old, p, n)
+    __set_len(s, old + n)
+}
+/// The same as __push_raw, which release builds do not copy into each place that calls it.
+fn push_str(mut s: str, more: str) {
+    let (old, n) = (len(s), len(more))
+    if old + n > __cap(s) { __grow_str(mut s, old + n) }
+    __memcpy(__ptr(s) + old, __ptr(more), n)
+    __set_len(s, old + n)
+}
+/// `__grow` for a text without room, see there.
+fn __grow_full(mut s: str) {
+    let (n, old) = (len(s), __cap(s))
+    __set(s, __more(__ptr(s), n, old, n + 1, 1), n, max(old * 2, n + 1) + 7 & -8)
+}
+fn push_byte(mut s: str, b: u8) {
+    let n = len(s)
+    if n >= __cap(s) { __grow_full(mut s) }
+    __store(__ptr(s) + n, b)
+    __set_len(s, n + 1)
+}
+fn __concat(a: str, b: str) -> str {
+    var s = ""
+    let n = len(a) + len(b)
+    let cap = (n + 8) & -8
+    let p = __alloc(cap)
+    __memcpy(p, __ptr(a), len(a))
+    __memcpy(p + len(a), __ptr(b), len(b))
+    __set(s, p, n, cap)
+    s
+}
+fn __c_str(s: str) -> str {
+    var z = ""
+    push_str(mut z, s)
+    push_byte(mut z, 0)
+    z
+}
+/// In small parts, which release builds copy into the caller.
+fn __same(p: i64, q: i64, n: i64) -> bool {
+    if n < 8 { return __same_few(p, q, n) }
+    // Most that differ do so here.
+    __load::<i64>(p) == __load::<i64>(q) && __same_rest(p, q, n)
+}
+fn __same_few(p: i64, q: i64, n: i64) -> bool {
+    if n >= 4 { return __same_ends::<u32>(p, q, n) }
+    if n >= 2 { return __same_ends::<u16>(p, q, n) }
+    n < 1 || __load::<u8>(p) == __load::<u8>(q)
+}
+/// The first and the last T, which may overlap.
+fn __same_ends<T>(p: i64, q: i64, n: i64) -> bool {
+    let last = n - __size_of::<T>()
+    __load::<T>(p) == __load::<T>(q) && __load::<T>(p + last) == __load::<T>(q + last)
+}
+/// Of at least eight, of which the first eight are known to be equal.
+fn __same_rest(p: i64, q: i64, n: i64) -> bool {
+    var i = 8
+    while i + 32 <= n {
+        if any_lane(__load::<u64x4>(p + i) != __load::<u64x4>(q + i)) { return false }
+        i += 32
+    }
+    while i + 8 < n {
+        if __load::<i64>(p + i) != __load::<i64>(q + i) { return false }
+        i += 8
+    }
+    // The last eight may include some that are known to be equal.
+    __load::<i64>(p + n - 8) == __load::<i64>(q + n - 8)
+}
+/// The n bytes at p, less than 8 of them, as a number whose lowest byte is the first.
+fn __few(p: i64, n: i64) -> u64 {
+    if n >= 4 { return __load::<u32>(p) as u64 | (__load::<u32>(p + n - 4) as u64) << ((n - 4) * 8) }
+    if n >= 2 { return __load::<u16>(p) as u64 | (__load::<u8>(p + n - 1) as u64) << ((n - 1) * 8) }
+    if n == 1 { __load::<u8>(p) as u64 } else { 0 }
+}
+/// Compares the lowest byte in which the two differ.
+fn __first_order(x: u64, y: u64) -> i64 {
+    let at = __low_zeros(x ^ y) & 56
+    (x >> at & 255) as i64 - (y >> at & 255) as i64
+}
+/// Where the first `c` is in the n bytes at p, or n.
+fn __seek_byte(p: i64, n: i64, c: u8) -> i64 {
+    var i = 0
+    let all = u8x32(c)
+    while i + 32 <= n {
+        if any_lane(__load::<u8x32>(p + i) == all) { break }
+        i += 32
+    }
+    // Eight at a time: a byte that is 0 in x sets its highest bit, and only bytes above
+    // the first one can get theirs by mistake.
+    let each = c as u64 * 0x0101010101010101
+    while i + 8 <= n {
+        let x = __load::<u64>(p + i) ^ each
+        let hit = (x - 0x0101010101010101) & !x & 0x8080808080808080
+        if hit != 0 { return i + __low_zeros(hit) / 8 }
+        i += 8
+    }
+    while i < n && __load::<u8>(p + i) != c { i += 1 }
+    i
+}
+fn __same_str(a: str, b: str) -> bool {
+    len(a) == len(b) && __same(__ptr(a), __ptr(b), len(a))
+}
+/// Below, equal to or above zero, comparing byte by byte.
+fn __order(a: str, b: str) -> i64 {
+    let n = min(len(a), len(b))
+    let (p, q) = (__ptr(a), __ptr(b))
+    if n < 8 {
+        let (x, y) = (__few(p, n), __few(q, n))
+        return if x == y { len(a) - len(b) } else { __first_order(x, y) }
+    }
+    // Eight at a time. The last eight may include some that are known to be equal.
+    var i = 0
+    while true {
+        let x = __load::<u64>(p + i)
+        let y = __load::<u64>(q + i)
+        if x != y { return __first_order(x, y) }
+        if i == n - 8 { return len(a) - len(b) }
+        i = min(i + 8, n - 8)
+    }
+    0
+}
+
+// ---- bits ----
+
+/// The bits of a whole number of any size, without the copies of the sign.
+fn __whole_bits<T>(x: T) -> u64 {
+    if __is_float::<T>() { panic("this needs a whole number") }
+    x as u64 & (0xFFFFFFFFFFFFFFFF >> (64 - 8 * __size_of::<T>()) as u64)
+}
+/// How many bits are 1.
+fn count_ones<T: Number>(x: T) -> i64 {
+    var n = __whole_bits(x)
+    n -= n >> 1 & 0x5555555555555555
+    n = (n & 0x3333333333333333) + (n >> 2 & 0x3333333333333333)
+    ((n + (n >> 4) & 0x0F0F0F0F0F0F0F0F) * 0x0101010101010101 >> 56) as i64
+}
+/// How many bits are 0 before the highest that is 1. All of them for 0.
+fn leading_zeros<T: Number>(x: T) -> i64 {
+    let (n, size) = (__whole_bits(x), 8 * __size_of::<T>())
+    if n == 0 { size } else { __high_zeros(n) as i64 - (64 - size) }
+}
+/// How many bits are 0 after the lowest that is 1. All of them for 0.
+fn trailing_zeros<T: Number>(x: T) -> i64 {
+    let n = __whole_bits(x)
+    if n == 0 { 8 * __size_of::<T>() } else { __low_zeros(n) as i64 }
+}
+
+// ---- hashing ----
+// Maps and sets start with a number nobody outside can know, so keys cannot be chosen to
+// collide. It is no cipher, though: do not let others see hashes, or time every look-up.
+
+/// Odd, and the same for all maps while a program runs. Known while compiling, and where
+/// there is nothing to get it from.
+fn __map_seed() -> i64 {
+    let at = __rt() + __AT_SECRET
+    let old = __atomic_load(at)
+    if old != 0 { return old }
+    let known = -7046029254386353131
+    if __bare() { return known }
+    let new: [i64; 1] = [0]
+    let got = if __syscall(318, __addr(new), 8, 0) == 8 { new[0] | 1 } else { known }
+    // Another thread may have been faster.
+    let first = __atomic_cas(at, 0, got)
+    if first == 0 { got } else { first }
+}
+/// What maps use; only the high 32 bits are good. For numbers it is the way of
+/// Dietzfelbinger and others: two keys agree in the first n bits of the product with a
+/// secret odd number at most twice as often as by chance.
+fn __hash_key<K>(key: K, seed: i64) -> u64 {
+    if __number::<K>(8) { return key as u64 * seed as u64 }
+    if __number::<K>(4) { return key as u64 * seed as u64 }
+    if __number::<K>(2) { return key as u64 * seed as u64 }
+    if __number::<K>(1) { return key as u64 * seed as u64 }
+    __hash(key, seed) as u64
+}
+/// Both halves of a product of 128 bits, as in wyhash. With one half, some differences
+/// between two words would go through whatever the seed is, and could be undone by the next.
+fn __hash_int(x: i64, seed: i64) -> i64 {
+    let y = x as u64 ^ seed as u64
+    let by: u64 = 0x9E3779B97F4A7C15
+    (y * by ^ __mul_high(y, by)) as i64
+}
+fn __hash_bytes(p: i64, n: i64, seed: i64) -> i64 {
+    var h = __hash_int(n, seed)
+    var i = 0
+    while i + 8 <= n {
+        h = __hash_int(__load::<i64>(p + i), h)
+        i += 8
+    }
+    if i < n {
+        var last = 0
+        while i < n {
+            last = last << 8 | __load::<u8>(p + i) as i64
+            i += 1
+        }
+        h = __hash_int(last, h)
+    }
+    __hash_int(h, 0)
+}
+
+// ---- numbers ----
+
+fn min<T: Ordered>(a: T, b: T) -> T {
+    if b < a { copy(b) } else { copy(a) }
+}
+fn max<T: Ordered>(a: T, b: T) -> T {
+    if a < b { copy(b) } else { copy(a) }
+}
+// The same for vectors such as f32x8. The compiler picks these by itself.
+fn __min_lanes<T>(a: T, b: T) -> T { pick_lanes(b < a, b, a) }
+fn __max_lanes<T>(a: T, b: T) -> T { pick_lanes(a < b, b, a) }
+fn __clamp_lanes<T>(x: T, low: T, high: T) -> T {
+    pick_lanes(x < low, low, pick_lanes(high < x, high, x))
+}
+fn __abs_lanes<T>(x: T) -> T { pick_lanes(x <= x - x, x - x - x, x) }
+fn __sqrt_lanes<T>(x: T) -> T { __sqrt(x) }
+fn __floor_lanes<T>(x: T) -> T { __floor(x) }
+fn __ceil_lanes<T>(x: T) -> T { __ceil(x) }
+fn __trunc_lanes<T>(x: T) -> T { __trunc(x) }
+fn __round_lanes<T>(x: T) -> T {
+    let t = __trunc(x)
+    let rest = x - t
+    let far = __fabs(rest) >= 0.5
+    pick_lanes(far, pick_lanes(x < 0.0, t - 1.0, t + 1.0), t)
+}
+fn clamp<T: Ordered>(x: T, low: T, high: T) -> T {
+    if x < low { copy(low) } else if high < x { copy(high) } else { copy(x) }
+}
+fn abs<T: Number>(x: T) -> T {
+    if __is_float::<T>() { return __fabs(x) }
+    if x <= 0 as T { 0 as T - x } else { x }
+}
+fn sqrt<T: Float>(x: T) -> T {
+    __sqrt(x)
+}
+fn floor<T: Float>(x: T) -> T {
+    __floor(x)
+}
+fn ceil<T: Float>(x: T) -> T {
+    __ceil(x)
+}
+fn trunc<T: Float>(x: T) -> T {
+    __trunc(x)
+}
+/// To the nearest whole number; halves go away from zero.
+fn round<T: Float>(x: T) -> T {
+    // Adds the largest number below a half, with the sign of x. A half itself would be too
+    // much for that number, as the sum is rounded.
+    if __number::<T>(8) { return __trunc(x + __bits(__bits(x) & (1 << 63) | 0x3FDFFFFFFFFFFFFF)) }
+    __trunc(x + __bits(__bits(x) & (1 << 31) | 0x3EFFFFFF))
+}
+
+// ---- Option and Result ----
+
+fn is_some<T>(o: Option<T>) -> bool {
+    match o {
+        Some(_) => true
+        None => false
+    }
+}
+fn is_none<T>(o: Option<T>) -> bool {
+    !is_some(o)
+}
+fn is_ok<T, E>(r: Result<T, E>) -> bool {
+    match r {
+        Ok(_) => true
+        Err(_) => false
+    }
+}
+fn is_err<T, E>(r: Result<T, E>) -> bool {
+    !is_ok(r)
+}
+fn unwrap_or<T>(move o: Option<T>, move other: T) -> T {
+    match move o {
+        Some(v) => v
+        None => other
+    }
+}
+fn ok_or<T, E>(move o: Option<T>, move error: E) -> Result<T, E> {
+    match move o {
+        Some(v) => Ok(v)
+        None => Err(error)
+    }
+}
+
+// ---- text of numbers ----
+
+fn __fmt_bool(mut out: str, b: bool) {
+    push_str(mut out, if b { "true" } else { "false" })
+}
+fn __fmt_int(mut out: str, v: i64) {
+    let old = len(out)
+    let (minus, u) = ((v < 0) as i64, if v < 0 { 0 - v } else { v } as u64)
+    let end = old + minus + __width(u)
+    __room(mut out, end)
+    // The first digit goes over it if there is no minus.
+    __store(__ptr(out) + old, '-')
+    __put_digits(__ptr(out) + end, u)
+    __set_len(out, end)
+}
+const __TENS: [u64; 20] = [0, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000, 100000000000, 1000000000000, 10000000000000, 100000000000000, 1000000000000000, 10000000000000000, 100000000000000000, 1000000000000000000, 10000000000000000000]
+/// How many digits it has.
+fn __width(v: u64) -> i64 {
+    // 1233 / 4096 is a little more than log10(2).
+    let t = (64 - __high_zeros(v | 1)) * 1233 >> 12
+    t + (v >= __TENS[t]) as i64
+}
+/// Writes the digits so that they end before p.
+fn __put_digits(p: i64, v: u64) {
+    let pairs = __ptr("00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899")
+    var p = p
+    var x = v
+    // Eight at a time, since what is in them does not have to wait for each other.
+    while x >= 100000000 {
+        let q = x / 100000000
+        let eight = x - q * 100000000
+        let high = eight / 10000
+        p -= 8
+        __put_four(p, high, pairs)
+        __put_four(p + 4, eight - high * 10000, pairs)
+        x = q
+    }
+    // At most three times.
+    while x >= 100 {
+        let q = x / 100
+        p -= 2
+        __store(p, __load::<u16>(pairs, (x - q * 100) as i64))
+        x = q
+    }
+    if x >= 10 { __store(p - 2, __load::<u16>(pairs, x as i64)) } else { __store(p - 1, x as u8 + '0') }
+}
+fn __put_four(p: i64, x: u64, pairs: i64) {
+    let two = x / 100
+    __store(p, __load::<u16>(pairs, two as i64))
+    __store(p + 2, __load::<u16>(pairs, (x - two * 100) as i64))
+}
+fn __fmt_uint(mut out: str, v: u64) {
+    let end = len(out) + __width(v)
+    __room(mut out, end)
+    __put_digits(__ptr(out) + end, v)
+    __set_len(out, end)
+}
+/// In hexadecimal (4 bits per digit) or binary (1).
+fn __fmt_bits(mut out: str, v: u64, bits: i64) {
+    let old = len(out)
+    let n = (64 - __high_zeros(v | 1) + bits - 1) / bits
+    if bits == 1 {
+        __room(mut out, old + n)
+        let p = __ptr(out) + old
+        for i in 0..n { __store(p + i, (v >> (n - 1 - i)) as u8 & 1 | '0') }
+    } else {
+        // With room for more than is needed, so that all can be written at once.
+        __room(mut out, old + 16)
+        let p = __ptr(out) + old
+        let x = v << (64 - n * 4)
+        __store(p, __hex_digits(x >> 32))
+        if n > 8 { __store(p + 8, __hex_digits(x & 0xFFFFFFFF)) }
+    }
+    __set_len(out, old + n)
+}
+/// The eight digits of a number below 2^32, the first one in the lowest byte.
+fn __hex_digits(v: u64) -> u64 {
+    // Moves them apart, half of them each time.
+    var x = v >> 16 | (v & 0xFFFF) << 32
+    x = x >> 8 & 0x000000FF000000FF | (x & 0x000000FF000000FF) << 16
+    x = x >> 4 & 0x000F000F000F000F | (x & 0x000F000F000F000F) << 8
+    // 1 where it takes a letter, which are 39 behind the end of the digits.
+    let letters = x + 0x0606060606060606 >> 4 & 0x0101010101010101
+    x + 0x3030303030303030 + letters * 39
+}
+/// Fills up what was added since `from` to `width` characters.
+fn __pad(mut out: str, from: i64, width: i64, left: bool, zeros: bool) {
+    var count = 0
+    // Bytes of the form 10xxxxxx continue a character.
+    for c in out[from..] { if c & 0xC0 != 0x80 { count += 1 } }
+    let n = width - count
+    if n <= 0 { return }
+    let end = len(out)
+    let fill = if zeros { '0' } else { ' ' }
+    for i in 0..n { push_byte(mut out, fill) }
+    if left { return }
+    // Zeros go between the sign and the digits.
+    let at = if zeros && out[from] == '-' { from + 1 } else { from }
+    __memmove(__ptr(out) + at + n, __ptr(out) + at, end - at)
+    for i in at..at + n { out[i] = fill }
+}
+/// Quoted, with the escapes a string literal would need.
+fn __fmt_quoted(mut out: str, s: str) {
+    push_byte(mut out, '"')
+    for c in s {
+        match c {
+            '\n' => push_str(mut out, "\\n")
+            '\t' => push_str(mut out, "\\t")
+            '\r' => push_str(mut out, "\\r")
+            0 => push_str(mut out, "\\0")
+            '"' | '\\' | '{' | '}' => {
+                push_byte(mut out, '\\')
+                push_byte(mut out, c)
+            }
+            _ => push_byte(mut out, c)
+        }
+    }
+    push_byte(mut out, '"')
+}
+
+// Floats print as the shortest text that reads back as the same number.
+
+fn __fmt_f64(mut out: str, x: f64) {
+    let bits = __bits(x)
+    let e = (bits >> 52) & 2047
+    let m = bits & 0xFFFFFFFFFFFFF
+    if __odd_float(mut out, bits < 0, e == 2047, m) { return }
+    if e == 0 {
+        __shortest(mut out, m as u64, -1074, false)
+    } else {
+        __shortest(mut out, (m | 0x10000000000000) as u64, e - 1075, m == 0 && e > 1)
+    }
+}
+fn __fmt_f32(mut out: str, x: f32) {
+    let bits = __bits(x)
+    let e = ((bits >> 23) & 255) as i64
+    let m = (bits & 0x7FFFFF) as i64
+    if __odd_float(mut out, bits < 0, e == 255, m) { return }
+    if e == 0 {
+        __shortest(mut out, m as u64, -149, false)
+    } else {
+        __shortest(mut out, (m | 0x800000) as u64, e - 150, m == 0 && e > 1)
+    }
+}
+/// Writes the sign, and all of it for infinities and NaN.
+fn __odd_float(mut out: str, negative: bool, special: bool, m: i64) -> bool {
+    if special && m != 0 {
+        push_str(mut out, "nan")
+        return true
+    }
+    if negative { push_byte(mut out, '-') }
+    if special { push_str(mut out, "inf") }
+    special
+}
+/// v / 10^places, always with a point.
+fn __decimal(mut out: str, v: u64, places: i64) {
+    var div: u64 = 1
+    for i in 0..places { div *= 10 }
+    __fmt_uint(mut out, v / div)
+    push_byte(mut out, '.')
+    if places == 0 {
+        push_byte(mut out, '0')
+        return
+    }
+    var rest = v % div
+    div /= 10
+    while div > 0 {
+        push_byte(mut out, (rest / div) as u8 + '0')
+        rest %= div
+        div /= 10
+    }
+}
+
+/// The upper half of the product.
+fn __high(a: u64, b: u64) -> u64 { __mul_high(a, b) }
+// 5^(27 * i) from i = -13 on, each as the highest 128 bits.
+const __FIVES: [u64; 52] = [
+    0x8049A4AC0C5811AE, 0x205B896D777D6278, 0xCF42894A5DCE35EA, 0x52064CAC828675B9, 0xA76C582338ED2621, 0xAF2AF2B80AF6F24E,
+    0x873E4F75E2224E68, 0x5A7744A6E804A291, 0xDA7F5BF590966848, 0xAF39A475506A899E, 0xB080392CC4349DEC, 0xBD8D794D96AACFB3,
+    0x8E938662882AF53E, 0x547EB47B7282EE9C, 0xE65829B3046B0AFA, 0xCB4A5A3112A5112, 0xBA121A4650E4DDEB, 0x92F34D62616CE413,
+    0x964E858C91BA2655, 0x3A6A07F8D510F86F, 0xF2D56790AB41C2A2, 0xFAE27299423FB9C3, 0xC428D05AA4751E4C, 0xAA97E14C3C26B886,
+    0x9E74D1B791E07E48, 0x775EA264CF55347D, 0x8000000000000000, 0x0, 0xCECB8F27F4200F3A, 0x0,
+    0xA70C3C40A64E6C51, 0x999090B65F67D924, 0x86F0AC99B4E8DAFD, 0x69A028BB3DED71A3, 0xDA01EE641A708DE9, 0xE80E6F4820CC9495,
+    0xB01AE745B101E9E4, 0x5EC05DCFF72E7F8F, 0x8E41ADE9FBEBC27D, 0x14588F13BE847307, 0xE5D3EF282A242E81, 0x8F1668C8A86DA5FA,
+    0xB9A74A0637CE2EE1, 0x6D953E2BD7173692, 0x95F83D0A1FB69CD9, 0x4ABDAF101564F98E, 0xF24A01A73CF2DCCF, 0xBC633B39673C8CEC,
+    0xC3B8358109E84F07, 0xA862F80EC4700C8, 0x9E19DB92B4E31BA9, 0x6C07A2C26A8346D1,
+]
+// 5^0 to 5^26, with the highest bit set.
+const __FEW_FIVES: [u64; 27] = [
+    0x8000000000000000, 0xA000000000000000, 0xC800000000000000, 0xFA00000000000000, 0x9C40000000000000, 0xC350000000000000,
+    0xF424000000000000, 0x9896800000000000, 0xBEBC200000000000, 0xEE6B280000000000, 0x9502F90000000000, 0xBA43B74000000000,
+    0xE8D4A51000000000, 0x9184E72A00000000, 0xB5E620F480000000, 0xE35FA931A0000000, 0x8E1BC9BF04000000, 0xB1A2BC2EC5000000,
+    0xDE0B6B3A76400000, 0x8AC7230489E80000, 0xAD78EBC5AC620000, 0xD8D726B7177A8000, 0x878678326EAC9000, 0xA968163F0A57B400,
+    0xD3C21BCECCEDA100, 0x84595161401484A0, 0xA56FA5B99019A5C8,
+]
+// What is missing after multiplying the two: 2 bits for each power from -351 on.
+const __FIVES_REST: [u64; 22] = [
+    0x11555555455550, 0x1051414005404, 0x5565115040140005, 0x50151151045A5595, 0x5456594955550415, 0x111041500144105,
+    0x401000550041, 0x55A5550000000000, 0x1410045965545, 0x5104541455500040, 0x1151441546551455, 0x0,
+    0x0, 0x9695556400000000, 0x5555551554165A65, 0x5554515154454140, 0x5040004404000041, 0x1411155151555455,
+    0x550511054, 0x10010000000040, 0x0, 0x40514014010400,
+]
+/// The highest 128 bits of 5^k, or of the endless binary fraction it is. From -351 to 350.
+fn __power_of_five(k: i64) -> (u64, u64) {
+    let n = k + 351
+    let i = n / 27
+    let by = __FEW_FIVES[n - i * 27]
+    let (a, b) = (__FIVES[i * 2], __FIVES[i * 2 + 1])
+    var low = a * by
+    var high = __high(a, by)
+    let more = __high(b, by)
+    low += more
+    high += (low < more) as u64
+    let last = b * by
+    if high >> 63 == 0 {
+        high = high << 1 | low >> 63
+        low = low << 1 | last >> 63
+    }
+    let rest = __FIVES_REST[n >> 5] >> ((n & 31) * 2) & 3
+    low += rest
+    (high + (low < rest) as u64, low)
+}
+/// n * g / 2^128, with the last bit set if anything was cut off.
+fn __times(high: u64, low: u64, n: u64) -> u64 {
+    let a = __high(low, n)
+    let b = high * n + a
+    __high(high, n) + (b < a) as u64 | (b > 1) as u64
+}
+/// Shortest digits for m * 2^e (Schubfach, by Raffaello Giulietti).
+/// `uneven`: the next number down is only half as far away as the next one up.
+fn __shortest(mut out: str, m: u64, e: i64, uneven: bool) {
+    if m == 0 {
+        push_str(mut out, "0.0")
+        return
+    }
+    // 10^k is at most as large as the distance between the numbers that read as this one.
+    var k = e * 1262611 - if uneven { 524031 } else { 0 } >> 22
+    var (high, low) = __power_of_five(0 - k)
+    // Rounded up, except where it is exact.
+    if k > 0 || k < -55 {
+        low += 1
+        high += (low == 0) as u64
+    }
+    let shift = e + ((0 - k) * 1741647 >> 19) + 1
+    // Four times the number, and the ends of the range that reads as it.
+    let odd = m & 1
+    let v = __times(high, low, 4 * m << shift)
+    let from = __times(high, low, 4 * m - 2 + uneven as u64 << shift) + odd
+    let to = __times(high, low, 4 * m + 2 << shift) - odd
+    var digits = v / 4
+    let tens = digits / 10
+    let (under, over) = (from <= 40 * tens, 40 * tens + 40 <= to)
+    if digits >= 10 && under != over {
+        digits = tens + over as u64
+        k += 1
+        // Often there are more zeros.
+        if digits % 100000000 == 0 { digits /= 100000000; k += 8 }
+        if digits % 100000000 == 0 { digits /= 100000000; k += 8 }
+        if digits % 10000 == 0 { digits /= 10000; k += 4 }
+        if digits % 100 == 0 { digits /= 100; k += 2 }
+        if digits % 10 == 0 { digits /= 10; k += 1 }
+    } else {
+        let (under, over) = (from <= 4 * digits, 4 * digits + 4 <= to)
+        let up = if under != over { over } else { v >= 4 * digits + 2 }
+        digits += up as u64
+        while digits % 10 == 0 { digits /= 10; k += 1 }
+    }
+    // With room for more than is needed, so that 16 bytes can move at once.
+    let old = len(out)
+    __room(mut out, old + 48)
+    let p = __ptr(out) + old
+    let n = __width(digits)
+    // The value is 0.digits * 10^k.
+    k += n
+    var size = 0
+    if k > 0 && k <= 17 {
+        __put_digits(p + n, digits)
+        if n <= k {
+            for i in n..k { __store(p + i, '0') }
+            __store(p + k, '.')
+            __store(p + k + 1, '0')
+            size = k + 2
+        } else {
+            let (a, b) = (__load::<u64>(p + k), __load::<u64>(p + k + 8))
+            __store(p + k + 1, a)
+            __store(p + k + 9, b)
+            __store(p + k, '.')
+            size = n + 1
+        }
+    } else if k <= 0 && k > -5 {
+        for i in 0..2 - k { __store(p + i, '0') }
+        __store(p + 1, '.')
+        size = 2 - k + n
+        __put_digits(p + size, digits)
+    } else {
+        __put_digits(p + 1 + n, digits)
+        __store(p, __load::<u8>(p + 1))
+        __store(p + 1, '.')
+        size = n + 1
+        if n == 1 {
+            __store(p + 2, '0')
+            size = 3
+        }
+        __store(p + size, 'e')
+        size += 1
+        if k < 1 {
+            __store(p + size, '-')
+            size += 1
+        }
+        let ten = abs(k - 1) as u64
+        size += __width(ten)
+        __put_digits(p + size, ten)
+    }
+    __set_len(out, old + size)
+}
+/// A float with exactly this many digits after the point.
+fn fixed(x: f64, places: i64) -> str {
+    var out = ""
+    let a = __fabs(x)
+    if a - a != 0.0 || places < 0 || places > 15 { return "{x}" }
+    var ten: u64 = 1
+    var five: u64 = 1
+    for i in 0..places {
+        ten *= 10
+        five *= 5
+    }
+    // From 2^53 on there are no fractions.
+    var whole = trunc(a)
+    // The rest is m / 2^n, and times 10^places that is m * 5^places / 2^(n - places). That
+    // fits into 128 bits, so nothing is lost before it is rounded. `by` is at least 38.
+    let bits = __bits(a - whole) as u64
+    let by = 1075 - (bits >> 52) as i64 - places
+    var part: u64 = 0
+    if bits != 0 && by < 128 {
+        let one: u64 = 1
+        let m = bits & 0xFFFFFFFFFFFFF | 0x10000000000000
+        let (high, low) = (__high(m, five), m * five)
+        // What is cut off, half of what the last digit counts, and whether there is more.
+        var (rest, half, more) = (low, one << 63, false)
+        if by < 64 {
+            part = low >> by | high << (64 - by)
+            rest = low & (one << by) - 1
+            half = one << (by - 1)
+        } else if by == 64 {
+            part = high
+        } else {
+            part = high >> (by - 64)
+            rest = high & (one << (by - 64)) - 1
+            half = one << (by - 65)
+            more = low != 0
+        }
+        // The middle goes to the even digit, as in other languages.
+        let odd = if places == 0 { __bits(whole) != __bits(trunc(whole / 2.0) * 2.0) } else { part & 1 == 1 }
+        if rest > half || rest == half && (more || odd) { part += 1 }
+        if part == ten {
+            part = 0
+            whole += 1.0
+        }
+    }
+    if x < 0.0 && (whole > 0.0 || part > 0) { push_byte(mut out, '-') }
+    if whole < 9223372036854775807.0 { __fmt_uint(mut out, whole as u64) } else { __fmt_huge(mut out, whole) }
+    if places > 0 {
+        // The 1 in front keeps the zeros, and becomes the point.
+        let at = len(out)
+        __fmt_uint(mut out, ten + part)
+        out[at] = '.'
+    }
+    out
+}
+/// The digits of a float without fraction that no integer can hold.
+fn __fmt_huge(mut out: str, x: f64) {
+    let bits = __bits(x) as u64
+    var left = (bits >> 52) as i64 - 1075
+    let m = bits & 0xFFFFFFFFFFFFF | 0x10000000000000
+    // Nine digits in each, the last ones first.
+    var parts = [m % 1000000000, m / 1000000000]
+    while left > 0 {
+        let step = min(left, 29)
+        left -= step
+        var carry: u64 = 0
+        for i in 0..len(parts) {
+            let v = (parts[i] << step) + carry
+            parts[i] = v % 1000000000
+            carry = v / 1000000000
+        }
+        if carry > 0 { push(mut parts, carry) }
+    }
+    push_str(mut out, "{parts[len(parts) - 1]}")
+    for i in 2..len(parts) + 1 { push_str(mut out, "{parts[len(parts) - i]:09}") }
+}

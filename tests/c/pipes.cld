@@ -1,0 +1,34 @@
+// Starts itself, 8 at a time, with more to say in both directions than a pipe holds.
+import "std/process"
+import "std/io"
+import "std/thread"
+fn line(n: i64) -> str {
+    var s = ""
+    for i in 0..n { push_byte(mut s, (97 + i % 26) as u8) }
+    s
+}
+fn talk(me: str, n: i64) -> i64 {
+    let r = unwrap(run_with(me, ["child"], line(n)))
+    if r.code == 7 && r.out == line(n) + "\n" && len(r.err) == n / 2 + 1 { 1 } else { 0 }
+}
+fn main() {
+    let a = args()
+    if a[0] == "child" {
+        let all = read_input()
+        // Half of it to where errors go, before the answer.
+        eprint(all[..len(all) / 2])
+        print(all)
+        exit(7)
+    }
+    var good = 0
+    for round in 0..3 {
+        var jobs: [Thread<i64>] = []
+        for i in 0..8 {
+            let me = copy(a[0])
+            push(mut jobs, spawn(fn() { talk(me, i * 70001 + round) }))
+        }
+        while len(jobs) > 0 { good += wait(remove(mut jobs, 0)) }
+    }
+    print(good)
+//> 24
+}

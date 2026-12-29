@@ -1,0 +1,202 @@
+// Tuples, function values, closures and clean-up functions.
+
+fn halves(n: i64) -> (i64, i64) { (n / 2, n - n / 2) }
+fn named(n: i64) -> (str, [i64]) { ("n{n}", [n, n + 1]) }
+struct Pair<T> { both: (T, T), note: str }
+
+fn tuples() {
+    let (a, b) = halves(7)
+    print("{a} {b}")
+    //> 3 4
+    var t = ("one", 2, [3.5])
+    t.1 += 40
+    push(mut t.2, 4.5)
+    print(t)
+    //> ("one", 42, [3.5, 4.5])
+    let nested = ((1, 2), (3, "x"))
+    print("{nested.0.1} {nested.1.1} {nested == ((1, 2), (3, "x"))}")
+    //> 2 x true
+    var (s, xs) = named(5)
+    s += "!"
+    push(mut xs, 9)
+    print("{s} {xs}")
+    //> n5! [5, 6, 9]
+    let (_, only) = named(1)
+    print(only)
+    //> [1, 2]
+    let p = Pair { both: ("l", "r"), note: "ok" }
+    let moved = p.both.1
+    print("{moved} {p.both.0} {p.note}")
+    //> r l ok
+    var list = [(1, "b"), (0, "a")]
+    sort_by(mut list, fn(x, y) { x.0 < y.0 })
+    print(list)
+    //> [(0, "a"), (1, "b")]
+    let small: (u8, f32) = (200, 1.5)
+    print(small)
+    //> (200, 1.5)
+}
+
+fn double(x: i64) -> i64 { x * 2 }
+fn first<T>(xs: [T]) -> Option<T> { if len(xs) == 0 { None } else { Some(copy(xs[0])) } }
+fn twice(f: fn(i64) -> i64, x: i64) -> i64 { f(f(x)) }
+fn adder(n: i64) -> fn(i64) -> i64 { fn(x) { x + n } }
+fn both(move f: fn(i64) -> i64, move g: fn(i64) -> i64) -> fn(i64) -> i64 {
+    fn(x) { g(f(x)) }
+}
+fn each<T>(xs: [T], f: fn(T)) { for x in xs { f(x) } }
+fn change<T>(mut xs: [T], f: fn(mut T)) { for mut x in xs { f(mut x) } }
+fn map<T, R>(xs: [T], f: fn(T) -> R) -> [R] {
+    var out: [R] = []
+    each(xs, fn(x) { push(mut out, f(x)) })
+    out
+}
+fn fold<T, A>(xs: [T], move start: A, f: fn(mut A, T)) -> A {
+    var a = start
+    each(xs, fn(x) { f(mut a, x) })
+    a
+}
+struct Button { label: str, press: fn(mut i64, str) }
+
+fn values() {
+    let f = double
+    let g: fn([str]) -> Option<str> = first
+    print("{f(4)} {g(["q"])} {twice(f, 1)} {twice(double, 2)} {twice(adder(10), 3)}")
+    //> 8 Some("q") 4 8 23
+    let h = both(double, adder(1))
+    print("{h(5)} {adder(3)(4)} {both(copy(h), copy(h))(1)}")
+    //> 11 7 7
+    print(f)
+    //> fn(i64) -> i64
+    var table = [double, adder(100)]
+    push(mut table, fn(x) { x * x })
+    print("{table[0](7)} {table[1](7)} {table[2](7)}")
+    //> 14 107 49
+    let more = copy(table)
+    clear(mut table)
+    print("{more[1](1)} {len(table)}")
+    //> 101 0
+    let word = "hey"
+    let shout = fn(n: i64) {
+        var s = ""
+        for i in 0..n { s += "{word}!" }
+        s
+    }
+    print("{shout(2)} {shout(1)}")
+    //> hey!hey! hey!
+    var clicks = 0
+    let buttons = [
+        Button { label: "add", press: fn(mut n, by) { n += len(by) } },
+        Button { label: "reset", press: fn(mut n, _) { n = 0 } }
+    ]
+    buttons[0].press(mut clicks, "four")
+    for b in buttons { print("{b.label} {clicks}"); b.press(mut clicks, b.label) }
+    //> add 4
+    //> reset 7
+    print(clicks)
+    //> 0
+    print(fn(a: f64, b: f64) -> f64 { a / b }(1.0, 4.0))
+    //> 0.25
+}
+
+fn borrowing() {
+    var total = 0
+    var seen = ""
+    let names = ["ann", "bo", "cy"]
+    each(names, fn(n) {
+        total += len(n)
+        seen += n
+        if total > 5 { return }
+        seen += ","
+    })
+    print("{total} {seen} {names}")
+    //> 7 ann,bo,cy ["ann", "bo", "cy"]
+    var grid = [[1, 2], [3]]
+    let by = 10
+    change(mut grid, fn(mut row) { change(mut row, fn(mut x) { x *= by }) })
+    print(grid)
+    //> [[10, 20], [30]]
+    print(map(names, fn(n) { "{len(n)}{n}" }))
+    //> ["3ann", "2bo", "2cy"]
+    print(fold([1, 2, 3], "", fn(mut s, x) { s += "{x}" }))
+    //> 123
+    var p = (0, "text")
+    each([1, 2], fn(x) { p.0 += x; p.1 = "{p.1}{x}" })
+    print(p)
+    //> (3, "text12")
+    tree(8, fn(d) { print(d) })
+    //> 8
+    //> 70
+    //> 600
+    //> 5000
+    //> 40000
+    //> 300000
+    //> 2000000
+    //> 10000000
+}
+
+fn tree(depth: i64, visit: fn(i64)) {
+    if depth > 0 {
+        visit(depth)
+        // Wrapped again at every level: must not need endless versions.
+        tree(depth - 1, fn(d) { visit(d * 10) })
+    }
+}
+
+struct Lock { name: str, log: ptr, drop unlock }
+fn unlock(mut l: Lock) { print("free {l.name}") }
+struct Count { n: i64, drop end_count, copy more }
+fn end_count(mut c: Count) { print("end {c.n}") }
+fn more(c: Count) -> Count { Count { n: c.n + 1 } }
+struct Holder<T> { value: T, drop let_go }
+fn let_go<T>(mut h: Holder<T>) { print("holder of {h.value}") }
+
+fn lock(name: str) -> Lock { Lock { name: copy(name), log: null } }
+fn early(stop: bool) -> i64 {
+    let a = lock("a")
+    if stop { return 1 }
+    let b = lock("b")
+    2
+}
+fn cleaning() {
+    _ = early(true)
+    //> free a
+    _ = early(false)
+    //> free b
+    //> free a
+    var l = lock("x")
+    l = lock("y")
+    //> free x
+    let kept = [l, lock("z")]
+    print(len(kept))
+    //> 2
+    drop(kept)
+    //> free y
+    //> free z
+    let c = Count { n: 0 }
+    let d = copy([copy(c), copy(c)])
+    //> end 1
+    //> end 1
+    print(d)
+    //> [Count { n: 2 }, Count { n: 2 }]
+    let h = Holder { value: "v" }
+    let keep = lock("inside")
+    let f = fn() { print("uses {keep.name}") }
+    f()
+    //> uses inside
+    drop(f)
+    //> free inside
+    print("done")
+    //> done
+    //> holder of v
+    //> end 2
+    //> end 2
+    //> end 0
+}
+
+fn main() {
+    tuples()
+    values()
+    borrowing()
+    cleaning()
+}

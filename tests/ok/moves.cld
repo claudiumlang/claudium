@@ -1,0 +1,24 @@
+// Moving bytes when both places overlap, against a slow copy: every length and distance.
+fn main() {
+    unsafe {
+        let p = allocate(200)
+        for n in 0..70 {
+            for d in 0..40 {
+                for down in [true, false] {
+                    var want: [u8] = []
+                    for i in 0..140 {
+                        poke(p + i, (i * 7 % 251) as u8)
+                        push(mut want, (i * 7 % 251) as u8)
+                    }
+                    let old = copy(want)
+                    for i in 0..n { if down { want[i] = old[i + d] } else { want[i + d] = old[i] } }
+                    if down { copy_bytes(p, p + d, n) } else { copy_bytes(p + d, p, n) }
+                    for i in 0..140 { assert(peek::<u8>(p + i) == want[i]) }
+                }
+            }
+        }
+        free(p, 200)
+    }
+    print("ok")
+    //> ok
+}

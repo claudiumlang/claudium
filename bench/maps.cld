@@ -1,0 +1,20 @@
+// Counts numbers and words in maps.
+import "std/map"
+fn main() {
+    var seen: Map<i64, i64> = new_map()
+    var x: u64 = 99
+    for i in 0..3000000 {
+        x = x * 6364136223846793005 + 1442695040888963407
+        let k = (x >> 44) as i64 % 500000
+        let at = entry(mut seen, k, 0)
+        seen.vals[at] += 1
+    }
+    var most = 0
+    for v in seen.vals { most = max(most, v) }
+    var names: Map<str, i64> = new_map()
+    for i in 0..500000 {
+        let at = entry(mut names, "user{i % 50000}", 0)
+        names.vals[at] += i
+    }
+    print("{len(seen.keys)} {most} {len(names.keys)} {get(names, "user77")}")
+}

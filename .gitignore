@@ -1,0 +1,6 @@
+/target
+# What `claudium build` leaves beside examples and tests.
+/examples/**/*.o
+*.exe
+*.pdb
+*.swp

@@ -1,0 +1,150 @@
+// Bricks: move with the arrow keys, space starts, escape quits.
+//   claudium run examples/bricks.cld
+// `claudium run examples/bricks.cld 600` plays 600 frames by itself and
+// prints the score, which the tests use.
+import "sdl"
+import "std/io"
+import "std/text"
+
+const W: f32 = 640.0
+const H: f32 = 480.0
+const PADDLE: f32 = 90.0
+
+struct Brick { x: f32, y: f32, alive: bool }
+struct Spark { x: f32, y: f32, dx: f32, dy: f32, life: f32 }
+struct Game {
+    paddle: f32
+    x: f32
+    y: f32
+    dx: f32
+    dy: f32
+    moving: bool
+    score: i64
+    lives: i64
+    bricks: [Brick]
+    sparks: soa [Spark]
+}
+
+fn new_game() -> Game {
+    var bricks: [Brick] = []
+    for row in 0..5 {
+        for col in 0..10 {
+            push(mut bricks, Brick { x: 8.0 + 63.0 * col as f32, y: 40.0 + 22.0 * row as f32, alive: true })
+        }
+    }
+    Game { paddle: 275.0, x: 320.0, y: 430.0, dx: 190.0, dy: -260.0, moving: false, score: 0, lives: 3, bricks: bricks, sparks: [] }
+}
+
+fn burst(mut sparks: soa [Spark], x: f32, y: f32) {
+    for i in 0..24 {
+        let a = i as f32 - 11.5
+        push(mut sparks, Spark { x: x, y: y, dx: a * 12.0, dy: -80.0 - (i % 5) as f32 * 30.0, life: 0.8 })
+    }
+}
+
+fn step(mut g: Game, dt: f32, left: bool, right: bool) {
+    if left { g.paddle -= 420.0 * dt }
+    if right { g.paddle += 420.0 * dt }
+    g.paddle = clamp(g.paddle, 0.0, W - PADDLE)
+
+    for mut s in g.sparks {
+        s.x += s.dx * dt
+        s.y += s.dy * dt
+        s.dy += 500.0 * dt
+        s.life -= dt
+    }
+    var i = 0
+    while i < len(g.sparks) {
+        if g.sparks[i].life <= 0.0 { _ = swap_remove(mut g.sparks, i) } else { i += 1 }
+    }
+
+    if !g.moving {
+        g.x = g.paddle + PADDLE / 2.0
+        g.y = 430.0
+        return
+    }
+    g.x += g.dx * dt
+    g.y += g.dy * dt
+    if g.x < 5.0 { g.dx = abs(g.dx) }
+    if g.x > W - 5.0 { g.dx = -abs(g.dx) }
+    if g.y < 5.0 { g.dy = abs(g.dy) }
+    if g.dy > 0.0 && g.y > 438.0 && g.y < 452.0 && g.x > g.paddle && g.x < g.paddle + PADDLE {
+        g.dy = -g.dy
+        g.dx = (g.x - g.paddle - PADDLE / 2.0) * 7.0
+    }
+    if g.y > H {
+        g.lives -= 1
+        g.moving = false
+        g.dy = -abs(g.dy)
+    }
+    for mut b in g.bricks {
+        if b.alive && g.x > b.x - 5.0 && g.x < b.x + 63.0 && g.y > b.y - 5.0 && g.y < b.y + 23.0 {
+            b.alive = false
+            g.dy = -g.dy
+            g.score += 10
+            burst(mut g.sparks, b.x + 29.0, b.y + 9.0)
+            break
+        }
+    }
+}
+
+fn draw(s: Screen, g: Game) {
+    color(s, 16, 18, 28)
+    _ = SDL_RenderClear(s.renderer)
+    for i, b in g.bricks {
+        if b.alive {
+            let row = (i / 10) as u8
+            color(s, 235 - row * 30, 90 + row * 30, 110)
+            fill(s, b.x, b.y, 58.0, 18.0)
+        }
+    }
+    color(s, 255, 210, 120)
+    for p in g.sparks { fill(s, p.x, p.y, 3.0, 3.0) }
+    color(s, 230, 230, 240)
+    fill(s, g.paddle, 442.0, PADDLE, 10.0)
+    fill(s, g.x - 5.0, g.y - 5.0, 10.0, 10.0)
+    text(s, 8.0, 10.0, "score {g.score}   lives {g.lives}")
+    if !g.moving {
+        text(s, 236.0, 260.0, if g.lives > 0 { "press space to start" } else { "game over: press space" })
+    }
+    _ = SDL_RenderPresent(s.renderer)
+}
+
+fn main() {
+    let a = args()
+    let auto = if len(a) > 0 { unwrap_or(parse_int(a[0]), 0) } else { 0 }
+    let screen = open_screen("Bricks", W as i32, H as i32)
+    var g = new_game()
+    var event = no_event()
+    var left = false
+    var right = false
+    var frame = 0
+    while true {
+        while SDL_PollEvent(mut event) {
+            if event.kind == EVENT_QUIT { return }
+            if event.kind == EVENT_KEY_DOWN || event.kind == EVENT_KEY_UP {
+                let down = event.kind == EVENT_KEY_DOWN
+                if event.key == KEY_LEFT { left = down }
+                if event.key == KEY_RIGHT { right = down }
+                if event.key == KEY_ESCAPE { return }
+                if event.key == KEY_SPACE && down {
+                    if g.lives == 0 { g = new_game() }
+                    g.moving = true
+                }
+            }
+        }
+        if auto > 0 {
+            g.moving = true
+            left = g.x < g.paddle + 30.0
+            right = g.x > g.paddle + 60.0
+        }
+        step(mut g, 1.0 / 60.0, left, right)
+        draw(screen, g)
+        frame += 1
+        if frame == auto {
+            print("frames {frame}, score {g.score}")
+            SDL_Quit()
+            return
+        }
+    }
+}

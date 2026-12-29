@@ -1,0 +1,41 @@
+// Floats print as the shortest text that reads back as the same number.
+import "std/text"
+import "std/random"
+
+fn main() {
+    print([0.1, 0.2 + 0.1, 1.0 / 3.0, 100.0, 1e15, 1e16, 1e17, 123456789012345680.0])
+    print([1e300, 1.7976931348623157e308, 2.2250738585072014e-308, 5e-324, 1e-5, 1e-6, 0.0001])
+    print([9007199254740993.0, 4.35, 0.3, 2.0 / 3.0, 1e23, 8.41e21, 9.5367431640625e-7])
+    let xs: [f32] = [0.1, 3.4028235e38, 1e-45, 16777216.0, 0.3, 1.1754944e-38, 7.0e9]
+    print(xs)
+    print("{-0.0} {1.0 / 0.0} {-1.0 / 0.0} {0.0 / 0.0}")
+    print("{fixed(3.14159, 2)} {fixed(2.5, 0)} {fixed(-0.001, 2)} {fixed(1e20, 2)} {fixed(-12.345, 1)} {fixed(0.05, 1)}")
+    // Any bit pattern must survive being printed and read back.
+    var r = rng(1)
+    var bad = 0
+    for i in 0..3000 {
+        let bits = next(mut r)
+        let x = make(bits)
+        if x == x && unwrap(parse_float("{x}")) != x { bad += 1 }
+    }
+    print(bad)
+    print([unwrap(parse_float("1e5")), unwrap(parse_float("-.5")), unwrap(parse_float("179769313486231570e291")), unwrap(parse_float("1e999"))])
+    print("{parse_float("")} {parse_float("1.2.3")} {parse_float("x")} {parse_float("1e")} {parse_float("-")}")
+}
+// Builds a float from its sign, exponent and fraction.
+fn make(bits: u64) -> f64 {
+    var e = (bits >> 52 & 2047) as i64 - 1075
+    var x = (bits & 0xFFFFFFFFFFFFF | 0x10000000000000) as f64
+    while e > 0 && x < 1e308 { x *= 2.0; e -= 1 }
+    while e < 0 && x > 0.0 { x /= 2.0; e += 1 }
+    if bits >> 63 == 1 { -x } else { x }
+}
+//> [0.1, 0.30000000000000004, 0.3333333333333333, 100.0, 1000000000000000.0, 10000000000000000.0, 1.0e17, 1.2345678901234568e17]
+//> [1.0e300, 1.7976931348623157e308, 2.2250738585072014e-308, 5.0e-324, 0.00001, 1.0e-6, 0.0001]
+//> [9007199254740992.0, 4.35, 0.3, 0.6666666666666666, 1.0e23, 8.41e21, 9.5367431640625e-7]
+//> [0.1, 3.4028235e38, 1.0e-45, 16777216.0, 0.3, 1.1754944e-38, 7000000000.0]
+//> -0.0 inf -inf nan
+//> 3.14 2 0.00 100000000000000000000.00 -12.3 0.1
+//> 0
+//> [100000.0, -0.5, 1.7976931348623157e308, inf]
+//> None None None None None

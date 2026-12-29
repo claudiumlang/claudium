@@ -1,0 +1,120 @@
+//skip wasm
+import "std/thread"
+
+fn slow_sum(from: i64, to: i64) -> i64 {
+    var s = 0
+    for i in from..to { s += i * i % 7 }
+    s
+}
+fn starting() {
+    let word = "from the thread"
+    let a = spawn(fn() { slow_sum(0, 1000) })
+    let b = spawn(fn() { "text {word}" })
+    let c = spawn(fn() { print("printed there") })
+    wait(c)
+    //> printed there
+    print("{wait(b)}, {wait(a) == slow_sum(0, 1000)}")
+    //> text from the thread, true
+    // Nobody waits for this one: its result is freed anyway.
+    let d = spawn(fn() { [1, 2, 3] })
+    while !is_done(d) {}
+    var many: [Thread<[str]>] = []
+    for i in 0..50 { push(mut many, spawn(fn() { list(i, "item {i}") })) }
+    var total = 0
+    while true {
+        match move pop(mut many) {
+            Some(t) => total += len(wait(t))
+            None => break
+        }
+    }
+    print(total)
+    //> 1225
+}
+
+struct Tally { count: i64, names: [str] }
+fn sharing() {
+    let tally = share(Tally { count: 0, names: [] })
+    var all: [Thread<()>] = []
+    for i in 0..4 {
+        let mine = copy(tally)
+        push(mut all, spawn(fn() {
+            for k in 0..2500 { with(mine, fn(mut t) { t.count += 1 }) }
+            with(mine, fn(mut t) { push(mut t.names, "w{i}") })
+        }))
+    }
+    while true { match move pop(mut all) { Some(t) => wait(t), None => break } }
+    with(tally, fn(mut t) { sort(mut t.names) })
+    print(value_of(tally))
+    //> Tally { count: 10000, names: ["w0", "w1", "w2", "w3"] }
+    print(with(tally, fn(mut t) { len(t.names) }))
+    //> 4
+}
+
+fn passing() {
+    let jobs: Channel<(i64, str)> = channel()
+    let done: Channel<str> = channel()
+    for w in 0..3 {
+        let (from, to) = (copy(jobs), copy(done))
+        _ = spawn(fn() {
+            while true {
+                match move receive(from) {
+                    Some(job) => { send(to, "{job.1}:{job.0 * 2}") }
+                    None => break
+                }
+            }
+            send(to, "end")
+        })
+    }
+    for i in 0..3000 { send(jobs, (i, "job")) }
+    close(jobs)
+    print(send(jobs, (0, "late")))
+    //> false
+    var ends = 0
+    var sum = 0
+    while ends < 3 {
+        let text = unwrap(receive(done))
+        if text == "end" { ends += 1 } else { sum += len(text) }
+    }
+    print("{sum} {is_none(try_receive(done))}")
+    //> 23445 true
+    // Freed with items still inside.
+    let left: Channel<str> = channel()
+    for i in 0..10 { send(left, "left {i}") }
+    print(receive(left))
+    //> Some("left 0")
+}
+
+struct Dot { x: f32, y: f32 }
+fn together() {
+    var xs: [i64] = []
+    for i in 0..100000 { push(mut xs, i) }
+    let offset = [5, 6]
+    let ys = par_map(xs, fn(x) { x * 2 + offset[0] })
+    var good = len(ys) == 100000
+    for i, y in ys { good = good && y == i * 2 + 5 }
+    print("{good} {offset}")
+    //> true [5, 6]
+    print(par_map(["a", "bb"], fn(s) { "{s}{len(s)}" }))
+    //> ["a1", "bb2"]
+    let none: [i64] = []
+    print(par_map(none, fn(x) { x }))
+    //> []
+    var words = list(1000, "w")
+    par_each(mut words, fn(mut w) { w += "!" })
+    print("{words[0]} {words[999]} {len(words)}")
+    //> w! w! 1000
+    var dots: soa [Dot] = []
+    for i in 0..5000 { push(mut dots, Dot { x: i as f32, y: 1.0 }) }
+    par_each(mut dots, fn(mut d) { d.x += d.y })
+    print("{dots[0].x} {dots[4999].x}")
+    //> 1.0 5000.0
+}
+
+fn main() {
+    starting()
+    sharing()
+    passing()
+    together()
+    print(cores() > 0)
+    //> true
+}

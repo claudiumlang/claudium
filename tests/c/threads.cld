@@ -1,0 +1,13 @@
+import "std/thread"
+extern "./libthreads.so" { fn many(f: fn(i64) -> i64, rounds: i64) -> i64 }
+fn job(n: i64) -> i64 {
+    var words: [str] = []
+    for i in 0..n + 3 { push(mut words, "word {i}") }
+    len(words)
+}
+fn main() {
+    let a = spawn(fn() { many(job, 100) })
+    let b = many(job, 100)
+    print("{b} {wait(a)}")
+//> 1040000 1040000
+}

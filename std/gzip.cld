@@ -1,0 +1,805 @@
+// Making data smaller and back, in the format of `gzip` files and of the web: RFC 1951 and
+// 1952. What comes from others is checked in every part, and gets no larger than allowed.
+import "std/text"
+
+fn __crc_table() -> [u32; 2048] {
+    var t: [u32; 2048] = [0; 2048]
+    for i in 0..256 {
+        var c = i as u32
+        for _ in 0..8 { c = if c & 1 == 1 { c >> 1 ^ 0xEDB88320 } else { c >> 1 } }
+        t[i] = c
+    }
+    // What a byte does when more bytes follow it, so that eight can go at once.
+    for i in 256..2048 { t[i] = t[i - 256] >> 8 ^ t[(t[i - 256] & 255) as i64] }
+    t
+}
+const __CRC: [u32; 2048] = __crc_table()
+/// The checksum CRC-32, as in gzip, zip and PNG files. It finds accidents, not attacks.
+fn crc32(data: str) -> u32 { __crc_on(0, data) }
+/// Goes on from the checksum of what came before.
+fn __crc_on(before: u32, data: str) -> u32 {
+    var c = !before
+    var at = 0
+    while at + 8 <= len(data) {
+        let x = __load::<u64>(__ptr(data) + at) ^ c as u64
+        c = __CRC[(x & 255) as i64 + 1792] ^ __CRC[(x >> 8 & 255) as i64 + 1536] ^ __CRC[(x >> 16 & 255) as i64 + 1280] ^ __CRC[(x >> 24 & 255) as i64 + 1024] ^
+            __CRC[(x >> 32 & 255) as i64 + 768] ^ __CRC[(x >> 40 & 255) as i64 + 512] ^ __CRC[(x >> 48 & 255) as i64 + 256] ^ __CRC[(x >> 56) as i64]
+        at += 8
+    }
+    while at < len(data) {
+        c = c >> 8 ^ __CRC[((c ^ data[at] as u32) & 255) as i64]
+        at += 1
+    }
+    !c
+}
+
+// How long a match is, and how far back: for each code the smallest, and how many bits
+// follow with the rest.
+const __LONG: [i64; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+const __LONG_BITS: [i64; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+const __FAR: [i64; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+const __FAR_BITS: [i64; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+/// The order in which the lengths of the codes for lengths come.
+const __ORDER: [i64; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+// ---- back to what it was ----
+
+/// Bits that were read but not used: `have` of them in `hold`, the next one lowest. Below
+/// zero, more were used than there are.
+struct __Bits { at: i64, hold: u64, have: i64 }
+fn __refill(mut b: __Bits, data: str) {
+    if b.at + 8 <= len(data) {
+        // Bits above `have` may be there already. They are the same ones.
+        b.hold |= __load::<u64>(__ptr(data) + b.at) << b.have
+        let n = 63 - b.have >> 3
+        b.at += n
+        b.have += n * 8
+        return
+    }
+    while b.have <= 56 && b.at < len(data) {
+        b.hold |= data[b.at] as u64 << b.have
+        b.at += 1
+        b.have += 8
+    }
+}
+fn __bits_of(mut b: __Bits, n: i64) -> i64 {
+    let v = b.hold & (1 as u64 << n) - 1
+    b.hold >>= n
+    b.have -= n
+    v as i64
+}
+/// A set of codes. `quick` says for the next 10 bits which symbol they start with, times
+/// 16, plus the length of its code; 0 if that is longer. For those there are the numbers
+/// of codes of each length, and all symbols in the order of their codes.
+struct __Codes { quick: [u16; 1024], counts: [i64; 16], symbols: [u16; 288] }
+fn __no_codes() -> __Codes { __Codes { quick: [0; 1024], counts: [0; 16], symbols: [0; 288] } }
+fn __backwards(code: i64, size: i64) -> i64 {
+    var (from, to) = (code, 0)
+    for _ in 0..size {
+        to = to << 1 | from & 1
+        from >>= 1
+    }
+    to
+}
+/// From the length of each symbol's code. False if there can be no such codes.
+fn __set_codes(mut c: __Codes, sizes: [u8]) -> bool {
+    c.counts = [0; 16]
+    c.quick = [0; 1024]
+    for s in sizes { c.counts[(s & 15) as i64] += 1 }
+    let used = len(sizes) - c.counts[0]
+    c.counts[0] = 0
+    var free = 1
+    var start: [i64; 16] = [0; 16]
+    var next: [i64; 16] = [0; 16]
+    var code = 0
+    for n in 1..16 {
+        free = free * 2 - c.counts[n]
+        if free < 0 { return false }
+        start[n] = start[n - 1] + c.counts[n - 1]
+        code = code + c.counts[n - 1] << 1
+        next[n] = code
+    }
+    // Codes left over are only right if there is no more than one symbol.
+    if free > 0 && (used > 1 || used != c.counts[1]) { return false }
+    for i in 0..len(sizes) {
+        let n = (sizes[i] & 15) as i64
+        if n == 0 { continue }
+        c.symbols[start[n]] = i as u16
+        start[n] += 1
+        if n <= 10 {
+            for k in __backwards(next[n], n)..1024 by 1 << n { c.quick[k] = (i << 4 | n) as u16 }
+        }
+        next[n] += 1
+    }
+    true
+}
+/// The next symbol, or 1000 if no code starts like this.
+fn __symbol(mut b: __Bits, c: __Codes) -> i64 {
+    let e = c.quick[(b.hold & 1023) as i64] as i64
+    if e != 0 {
+        b.hold >>= e & 15
+        b.have -= e & 15
+        return e >> 4
+    }
+    __long_symbol(mut b, c)
+}
+fn __long_symbol(mut b: __Bits, c: __Codes) -> i64 {
+    var (code, first, index) = (0, 0, 0)
+    for n in 1..16 {
+        code |= (b.hold >> n - 1 & 1) as i64
+        let count = c.counts[n]
+        if code - first < count {
+            b.hold >>= n
+            b.have -= n
+            return c.symbols[index + code - first] as i64
+        }
+        index += count
+        first = first + count << 1
+        code <<= 1
+    }
+    1000
+}
+const __EARLY: str = "the data ends too early"
+/// The codes that a block brings along.
+fn __read_codes(mut b: __Bits, data: str, mut long: __Codes, mut far: __Codes) -> Result<bool, str> {
+    __refill(mut b, data)
+    let (n, m, k) = (__bits_of(mut b, 5) + 257, __bits_of(mut b, 5) + 1, __bits_of(mut b, 4) + 4)
+    if n > 286 || m > 30 { return Err("a block has too many codes") }
+    var sizes: [u8] = list(19, 0 as u8)
+    for i in 0..k {
+        __refill(mut b, data)
+        sizes[__ORDER[i]] = __bits_of(mut b, 3) as u8
+    }
+    if b.have < 0 { return Err(copy(__EARLY)) }
+    if !__set_codes(mut long, sizes) { return Err("a block has impossible codes") }
+    sizes = []
+    while len(sizes) < n + m {
+        __refill(mut b, data)
+        let s = __symbol(mut b, long)
+        let (what, times) = match s {
+            16 => (if len(sizes) > 0 { sizes[len(sizes) - 1] } else { 255 }, 3 + __bits_of(mut b, 2))
+            17 => (0, 3 + __bits_of(mut b, 3))
+            18 => (0, 11 + __bits_of(mut b, 7))
+            _ => (min(s, 255) as u8, 1)
+        }
+        if b.have < 0 { return Err(copy(__EARLY)) }
+        if what > 15 || len(sizes) + times > n + m { return Err("a block has impossible codes") }
+        for _ in 0..times { push(mut sizes, what) }
+    }
+    if sizes[256] == 0 || !__set_codes(mut long, copy(sizes[..n])) || !__set_codes(mut far, copy(sizes[n..])) { return Err("a block has impossible codes") }
+    Ok(true)
+}
+fn __too_large(most: i64) -> str { "the result is larger than {most} bytes" }
+fn __set_usual_codes(mut long: __Codes, mut far: __Codes) {
+    var sizes: [u8] = list(288, 8 as u8)
+    for i in 144..256 { sizes[i] = 9 }
+    for i in 256..280 { sizes[i] = 7 }
+    _ = __set_codes(mut long, sizes)
+    _ = __set_codes(mut far, list(32, 5 as u8))
+}
+/// Adds what the blocks from here on stand for.
+fn __inflate(mut b: __Bits, data: str, mut out: str, most: i64) -> Result<bool, str> {
+    var (long, far) = (__no_codes(), __no_codes())
+    // Matches reach back at most to here.
+    let first = len(out)
+    while true {
+        __refill(mut b, data)
+        let last = __bits_of(mut b, 1) == 1
+        match __bits_of(mut b, 2) {
+            0 => {
+                _ = __bits_of(mut b, b.have & 7)
+                __refill(mut b, data)
+                let (n, check) = (__bits_of(mut b, 16), __bits_of(mut b, 16))
+                if b.have < 0 { return Err(copy(__EARLY)) }
+                if n ^ check != 65535 { return Err("a block has a wrong length") }
+                b.at -= b.have >> 3
+                b.hold = 0
+                b.have = 0
+                if b.at + n > len(data) { return Err(copy(__EARLY)) }
+                if len(out) + n > most { return Err(__too_large(most)) }
+                push_str(mut out, data[b.at..b.at + n])
+                b.at += n
+            }
+            1 => {
+                __set_usual_codes(mut long, mut far)
+                __one_block(mut b, data, long, far, mut out, first, most, false)?
+            }
+            2 => {
+                __read_codes(mut b, data, mut long, mut far)?
+                __one_block(mut b, data, long, far, mut out, first, most, false)?
+            }
+            _ => return Err(if b.have < 0 { copy(__EARLY) } else { "a block of an unknown kind" })
+        }
+        if last { return Ok(true) }
+    }
+    Ok(true)
+}
+/// False if it stopped before the end of the block, as `more` data may come and little is left.
+fn __one_block(mut b: __Bits, data: str, long: __Codes, far: __Codes, mut out: str, first: i64, most: i64, more: bool) -> Result<bool, str> {
+    while true {
+        // Room for the longest match, and for the last 8 bytes of a copy that end after it.
+        if __cap(out) - len(out) < 300 { __grow_str(mut out, len(out) + 300) }
+        // A length and a distance take up to 48 bits.
+        if b.have < 48 {
+            if more && len(data) - b.at < 8 { return Ok(false) }
+            __refill(mut b, data)
+        }
+        let s = __symbol(mut b, long)
+        let n = len(out)
+        if s < 256 {
+            __store(__ptr(out) + n, s as u8)
+            if b.have < 0 { return Err(copy(__EARLY)) }
+            if n >= most { return Err(__too_large(most)) }
+            __set_len(out, n + 1)
+            continue
+        }
+        if s == 256 { return if b.have < 0 { Err(copy(__EARLY)) } else { Ok(true) } }
+        if s > 285 { return Err("a code stands for nothing") }
+        let size = __LONG[s - 257] + __bits_of(mut b, __LONG_BITS[s - 257])
+        let f = __symbol(mut b, far)
+        if f > 29 { return Err("a code stands for nothing") }
+        let back = __FAR[f] + __bits_of(mut b, __FAR_BITS[f])
+        if b.have < 0 { return Err(copy(__EARLY)) }
+        if back > n - first { return Err("a match reaches back to before the start") }
+        if n + size > most { return Err(__too_large(most)) }
+        let to = __ptr(out) + n
+        if back >= 8 {
+            for k in 0..size by 8 { __store(to + k, __load::<u64>(to + k - back)) }
+        } else {
+            for k in 0..size { __store(to + k, __load::<u8>(to + k - back)) }
+        }
+        __set_len(out, n + size)
+    }
+    Ok(true)
+}
+fn __number_at(data: str, at: i64) -> u32 { __load::<u32>(__ptr(data) + at) }
+/// Where the compressed part of a gzip file starts.
+fn __skip_head(data: str, from: i64) -> Result<i64, str> {
+    var at = from + 10
+    if at > len(data) || data[from] != 0x1F || data[from + 1] != 0x8B { return Err("this is not gzip data") }
+    let flags = data[from + 3]
+    if data[from + 2] != 8 || flags & 0xE0 != 0 { return Err("this gzip data needs something newer") }
+    if flags & 4 != 0 {
+        if at + 2 > len(data) { return Err(copy(__EARLY)) }
+        at += 2 + data[at] as i64 + data[at + 1] as i64 * 256
+    }
+    // A name and a remark, each up to a zero byte.
+    for flag in [8 as u8, 16] {
+        if flags & flag == 0 { continue }
+        while at < len(data) && data[at] != 0 { at += 1 }
+        at += 1
+    }
+    if flags & 2 != 0 {
+        at += 2
+        if at <= len(data) && crc32(copy(data[from..at - 2])) & 65535 != data[at - 2] as u32 + data[at - 1] as u32 * 256 { return Err("the checksum is wrong") }
+    }
+    if at > len(data) { return Err(copy(__EARLY)) }
+    Ok(at)
+}
+/// What was compressed. An error if it is damaged, or would be more than `most` bytes: a
+/// few bytes can stand for very many.
+fn gunzip(data: str, most: i64) -> Result<str, str> {
+    var out = ""
+    var at = 0
+    // Several files after each other stand for all of them in a row.
+    while true {
+        var b = __Bits { at: __skip_head(data, at)?, hold: 0, have: 0 }
+        let first = len(out)
+        __inflate(mut b, data, mut out, most)?
+        at = b.at - (b.have >> 3)
+        if at + 8 > len(data) { return Err(copy(__EARLY)) }
+        if __number_at(data, at) != crc32(out[first..]) || __number_at(data, at + 4) != (len(out) - first) as u32 { return Err("the checksum is wrong") }
+        at += 8
+        // Some programs fill up with zeros.
+        while at < len(data) && data[at] == 0 { at += 1 }
+        if at == len(data) { return Ok(out) }
+    }
+    Ok(out)
+}
+
+/// Gives back what was compressed while it comes in, piece by piece.
+struct Unzipper {
+    b: __Bits
+    /// What came in and was not used yet.
+    data: str
+    /// The last 32 KB that came out, which matches may need, then what is new.
+    out: str
+    long: __Codes
+    far: __Codes
+    now: i64
+    /// Missing bytes of a block that is stored as it is.
+    left: i64
+    last: bool
+    /// Of the current file: where in `out` it starts, up to where its checksum and its size
+    /// go, and these two.
+    first: i64
+    counted: i64
+    sum: u32
+    size: i64
+    room: i64
+}
+// What an `Unzipper` waits for: the start of a file, of a block, bytes as they are, codes,
+// the end of a file, or, after a whole one, nothing.
+const __HEAD: i64 = 0
+const __BLOCK: i64 = 1
+const __BYTES: i64 = 2
+const __CODES: i64 = 3
+const __TAIL: i64 = 4
+const __BETWEEN: i64 = 5
+
+/// `most` is how many bytes may come out of it in all.
+fn new_unzipper(most: i64) -> Unzipper {
+    Unzipper {
+        b: __Bits { at: 0, hold: 0, have: 0 }, data: "", out: "", long: __no_codes(), far: __no_codes(),
+        now: __HEAD, left: 0, last: false, first: 0, counted: 0, sum: 0, size: 0, room: most,
+    }
+}
+/// What the next piece of the compressed data adds. It may be empty.
+fn unzip_piece(mut u: Unzipper, piece: str) -> Result<str, str> {
+    push_str(mut u.data, piece)
+    let old = len(u.out)
+    // What was given out already does not count again.
+    let most = old + u.room
+    while __unzip_step(mut u, most)? {}
+    let new = copy(u.out[old..])
+    __count_in(mut u)
+    u.room -= len(new)
+    // Matches reach back 32 KB at most.
+    let extra = len(u.out) - 32768
+    if extra > 65536 {
+        u.out = copy(u.out[extra..])
+        u.first = max(u.first - extra, 0)
+        u.counted -= extra
+    }
+    // Up to 8 bytes are among the bits that wait, and may be given back.
+    let used = u.b.at - 8
+    if used > 0 {
+        u.data = copy(u.data[used..])
+        u.b.at = 8
+    }
+    Ok(new)
+}
+/// Whether all of it came. If not, an Err says so.
+fn end_unzip(u: Unzipper) -> Result<bool, str> { if u.now == __BETWEEN { Ok(true) } else { Err(copy(__EARLY)) } }
+fn __count_in(mut u: Unzipper) {
+    u.sum = __crc_on(u.sum, u.out[u.counted..])
+    u.size += len(u.out) - u.counted
+    u.counted = len(u.out)
+}
+/// One step further. False if that needs more data.
+fn __unzip_step(mut u: Unzipper, most: i64) -> Result<bool, str> {
+    if u.now == __HEAD {
+        let at = match __skip_head(u.data, u.b.at) {
+            Ok(at) => at
+            Err(why) => {
+                // A head may be long, but a wrong one shows at once.
+                let (at, n) = (u.b.at, len(u.data) - u.b.at)
+                let right = (n < 1 || u.data[at] == 0x1F) && (n < 2 || u.data[at + 1] == 0x8B)
+                if right && (n < 10 || why == __EARLY) && n < 131072 { return Ok(false) }
+                return Err(copy(why))
+            }
+        }
+        u.b = __Bits { at: at, hold: 0, have: 0 }
+        u.first = len(u.out)
+        u.counted = u.first
+        u.sum = 0
+        u.size = 0
+        u.now = __BLOCK
+    } else if u.now == __BLOCK {
+        // Tried again from here if some of it is missing.
+        var b = copy(u.b)
+        __refill(mut b, u.data)
+        u.last = __bits_of(mut b, 1) == 1
+        let kind = __bits_of(mut b, 2)
+        if kind == 0 {
+            _ = __bits_of(mut b, b.have & 7)
+            __refill(mut b, u.data)
+            let (n, check) = (__bits_of(mut b, 16), __bits_of(mut b, 16))
+            if b.have < 0 { return Ok(false) }
+            if n ^ check != 65535 { return Err("a block has a wrong length") }
+            u.left = n
+            b = __Bits { at: b.at - (b.have >> 3), hold: 0, have: 0 }
+        }
+        if b.have < 0 { return Ok(false) }
+        if kind == 3 { return Err("a block of an unknown kind") }
+        if kind == 1 { __set_usual_codes(mut u.long, mut u.far) }
+        if kind == 2 && __read_codes(mut b, u.data, mut u.long, mut u.far) is Err(why) {
+            if why == __EARLY { return Ok(false) }
+            return Err(copy(why))
+        }
+        u.b = b
+        u.now = if kind == 0 { __BYTES } else { __CODES }
+    } else if u.now == __BYTES {
+        let n = min(u.left, len(u.data) - u.b.at)
+        if len(u.out) + n > most { return Err(__too_large(u.room)) }
+        push_str(mut u.out, u.data[u.b.at..u.b.at + n])
+        u.b.at += n
+        u.left -= n
+        if u.left > 0 { return Ok(false) }
+        u.now = if u.last { __TAIL } else { __BLOCK }
+    } else if u.now == __CODES {
+        var ended = match __one_block(mut u.b, u.data, u.long, u.far, mut u.out, u.first, most, true) {
+            Ok(e) => e
+            Err(why) => return Err(if starts_with(why, "the result") { __too_large(u.room) } else { copy(why) })
+        }
+        // The last few codes one by one, as far as they are there.
+        while !ended {
+            match __one_code(mut u, most)? {
+                0 => return Ok(false)
+                1 => {}
+                _ => ended = true
+            }
+        }
+        u.now = if u.last { __TAIL } else { __BLOCK }
+    } else if u.now == __TAIL {
+        let at = u.b.at - (u.b.have >> 3)
+        if at + 8 > len(u.data) { return Ok(false) }
+        __count_in(mut u)
+        if __number_at(u.data, at) != u.sum || __number_at(u.data, at + 4) != u.size as u32 { return Err("the checksum is wrong") }
+        u.b = __Bits { at: at + 8, hold: 0, have: 0 }
+        u.now = __BETWEEN
+    } else {
+        while u.b.at < len(u.data) && u.data[u.b.at] == 0 { u.b.at += 1 }
+        if u.b.at == len(u.data) { return Ok(false) }
+        u.now = __HEAD
+    }
+    Ok(true)
+}
+/// Like one round of `__one_block`: 0 if a part of the code is missing, 2 at the end of the
+/// block, else 1.
+fn __one_code(mut u: Unzipper, most: i64) -> Result<i64, str> {
+    var b = copy(u.b)
+    __refill(mut b, u.data)
+    let s = __symbol(mut b, u.long)
+    if b.have < 0 { return Ok(0) }
+    let n = len(u.out)
+    if s == 256 {
+        u.b = b
+        return Ok(2)
+    }
+    // With less than 15 bits, no code may only mean that the rest of it is missing.
+    if s > 285 { return if u.b.have + (len(u.data) - u.b.at) * 8 < 15 { Ok(0) } else { Err("a code stands for nothing") } }
+    if s < 256 {
+        if n >= most { return Err(__too_large(u.room)) }
+        push_byte(mut u.out, s as u8)
+        u.b = b
+        return Ok(1)
+    }
+    let size = __LONG[s - 257] + __bits_of(mut b, __LONG_BITS[s - 257])
+    let had = b.have
+    let f = __symbol(mut b, u.far)
+    if b.have < 0 || f > 29 && had < 15 { return Ok(0) }
+    if f > 29 { return Err("a code stands for nothing") }
+    let back = __FAR[f] + __bits_of(mut b, __FAR_BITS[f])
+    if b.have < 0 { return Ok(0) }
+    if back > n - u.first { return Err("a match reaches back to before the start") }
+    if n + size > most { return Err(__too_large(u.room)) }
+    for k in 0..size { push_byte(mut u.out, u.out[n + k - back]) }
+    u.b = b
+    Ok(1)
+}
+
+// ---- making it smaller ----
+
+/// Bits on their way out, always fewer than 32.
+struct __Sink { text: str, hold: u64, have: i64 }
+fn __put(mut o: __Sink, bits: i64, n: i64) {
+    o.hold |= bits as u64 << o.have
+    o.have += n
+    if o.have < 32 { return }
+    let at = len(o.text)
+    if at + 4 > __cap(o.text) { __grow_str(mut o.text, at + 4) }
+    __store(__ptr(o.text) + at, o.hold as u32)
+    __set_len(o.text, at + 4)
+    o.hold >>= 32
+    o.have -= 32
+}
+fn __to_byte(mut o: __Sink) {
+    while o.have > 0 {
+        push_byte(mut o.text, (o.hold & 255) as u8)
+        o.hold >>= 8
+        o.have -= 8
+    }
+    o.have = 0
+}
+/// The best length of code for each symbol that is there so many times, none above `most`.
+fn __sizes(times: [i64], most: i64) -> [u8] {
+    var sizes: [u8] = list(len(times), 0 as u8)
+    // How often, and which. The rarest first.
+    var all: [(i64, i64)] = []
+    for i in 0..len(times) { if times[i] > 0 { push(mut all, (times[i], i)) } }
+    // Codes need two symbols at least.
+    for i in 0..2 { if len(all) < 2 && times[i] == 0 { push(mut all, (0, i)) } }
+    for i in 1..len(all) {
+        let x = all[i]
+        var k = i
+        while k > 0 && x.0 < all[k - 1].0 {
+            all[k] = all[k - 1]
+            k -= 1
+        }
+        all[k] = x
+    }
+    // Huffman: the two rarest become one, again and again. The new ones are in order too.
+    let n = len(all)
+    var sums: [i64] = []
+    for x in all { push(mut sums, x.0) }
+    var above: [i64] = list(2 * n - 1, 0)
+    var (leaf, inner) = (0, n)
+    for made in n..2 * n - 1 {
+        var sum = 0
+        for _ in 0..2 {
+            let one = if leaf < n && (inner == made || sums[leaf] <= sums[inner]) { leaf } else { inner }
+            if one == leaf { leaf += 1 } else { inner += 1 }
+            sum += sums[one]
+            above[one] = made
+        }
+        push(mut sums, sum)
+    }
+    var depth: [i64] = list(2 * n - 1, 0)
+    var counts: [i64; 64] = [0; 64]
+    for i in 2 * n - 3..=0 by -1 {
+        depth[i] = depth[above[i]] + 1
+        if i < n { counts[min(depth[i], most)] += 1 }
+    }
+    // Where codes had to get shorter, others must get longer.
+    var full = 0
+    for i in 1..=most { full += counts[i] << most - i }
+    while full > 1 << most {
+        counts[most] -= 1
+        var i = most - 1
+        while counts[i] == 0 { i -= 1 }
+        counts[i] -= 1
+        counts[i + 1] += 2
+        full -= 1
+    }
+    var size = most
+    for x in all {
+        while counts[size] == 0 { size -= 1 }
+        sizes[x.1] = size as u8
+        counts[size] -= 1
+    }
+    sizes
+}
+/// The codes for these lengths, with the first bit lowest.
+fn __codes_for(sizes: [u8]) -> [i64] {
+    var counts: [i64; 16] = [0; 16]
+    for s in sizes { if s > 0 { counts[(s & 15) as i64] += 1 } }
+    var start: [i64; 16] = [0; 16]
+    for n in 1..16 { start[n] = start[n - 1] + counts[n - 1] << 1 }
+    var out: [i64] = []
+    for s in sizes {
+        let n = (s & 15) as i64
+        push(mut out, if n == 0 { 0 } else { __backwards(start[n], n) })
+        start[n] += 1
+    }
+    out
+}
+fn __code_of_length(n: i64) -> i64 {
+    let x = n - 3
+    if x < 8 { return 257 + x }
+    if x == 255 { return 285 }
+    let k = 63 - leading_zeros(x)
+    253 + k * 4 + (x >> k - 2 & 3)
+}
+fn __code_of_distance(n: i64) -> i64 {
+    let x = n - 1
+    if x < 4 { return x }
+    let k = 63 - leading_zeros(x)
+    k * 2 + (x >> k - 1 & 1)
+}
+/// Writes one block: bytes and matches, those as length << 16 | distance. They stand for
+/// data[from..to], which is stored as it is if that takes less.
+fn __write_block(mut o: __Sink, steps: [u32], data: str, from: i64, to: i64, last: bool) {
+    var (long, far) = (list(286, 0), list(30, 0))
+    long[256] = 1
+    var more = 0
+    for s in steps {
+        if s < 65536 {
+            long[s as i64] += 1
+            continue
+        }
+        let (a, b) = (__code_of_length((s >> 16) as i64), __code_of_distance((s & 65535) as i64))
+        long[a] += 1
+        far[b] += 1
+        more += __LONG_BITS[a - 257] + __FAR_BITS[b]
+    }
+    var (sizes, back) = (__sizes(long, 15), __sizes(far, 15))
+    let cost = fn(times: [i64], sizes: [u8]) -> i64 { var n = 0; for i in 0..len(times) { n += times[i] * sizes[i] as i64 }; n }
+    // The lengths of the codes in a row, with codes of their own for repeated ones.
+    var (n, m) = (286, 30)
+    while sizes[n - 1] == 0 { n -= 1 }
+    while m > 1 && back[m - 1] == 0 { m -= 1 }
+    var row = copy(sizes[..n])
+    extend(mut row, back[..m])
+    var short: [(i64, i64, i64)] = []
+    var often: [i64] = list(19, 0)
+    var at = 0
+    while at < len(row) {
+        var same = 1
+        while at + same < len(row) && row[at + same] == row[at] { same += 1 }
+        let x = row[at] as i64
+        let step = if x == 0 && same >= 11 {
+            let k = min(same, 138)
+            (18, k - 11, 7, k)
+        } else if x == 0 && same >= 3 {
+            (17, same - 3, 3, same)
+        } else if at > 0 && row[at - 1] as i64 == x && same >= 3 {
+            let k = min(same, 6)
+            (16, k - 3, 2, k)
+        } else { (x, 0, 0, 1) }
+        push(mut short, (step.0, step.1, step.2))
+        often[step.0] += 1
+        at += step.3
+    }
+    let small = __sizes(often, 7)
+    var k = 19
+    while k > 4 && small[__ORDER[k - 1]] == 0 { k -= 1 }
+    var own = 17 + 3 * k + cost(often, small) + often[16] * 2 + often[17] * 3 + often[18] * 7 + cost(long, sizes) + cost(far, back) + more
+    // The codes that everybody knows cost nothing to describe.
+    var known: [u8] = list(288, 8 as u8)
+    for i in 144..256 { known[i] = 9 }
+    for i in 256..280 { known[i] = 7 }
+    let five: [u8] = list(30, 5 as u8)
+    let usual = 3 + cost(long, known) + cost(far, five) + more
+    if (to - from + 5 + (to - from) / 65535 * 5) * 8 <= min(own, usual) {
+        var at = from
+        while true {
+            let n = min(to - at, 65535)
+            __put(mut o, (last && at + n == to) as i64, 3)
+            __to_byte(mut o)
+            for x in [n, 65535 - n] {
+                push_byte(mut o.text, (x & 255) as u8)
+                push_byte(mut o.text, (x >> 8) as u8)
+            }
+            push_str(mut o.text, data[at..at + n])
+            at += n
+            if at == to { return }
+        }
+    }
+    __put(mut o, last as i64 | (if usual <= own { 2 } else { 4 }), 3)
+    if usual <= own {
+        sizes = known
+        back = five
+    } else {
+        __put(mut o, n - 257 | m - 1 << 5 | k - 4 << 10, 14)
+        for i in 0..k { __put(mut o, small[__ORDER[i]] as i64, 3) }
+        let codes = __codes_for(small)
+        for s in short {
+            __put(mut o, codes[s.0], small[s.0] as i64)
+            __put(mut o, s.1, s.2)
+        }
+    }
+    let (codes, others) = (__codes_for(sizes), __codes_for(back))
+    for s in steps {
+        if s < 65536 {
+            __put(mut o, codes[s as i64], sizes[s as i64] as i64)
+            continue
+        }
+        let (size, far) = ((s >> 16) as i64, (s & 65535) as i64)
+        let (a, b) = (__code_of_length(size), __code_of_distance(far))
+        __put(mut o, codes[a] | size - __LONG[a - 257] << sizes[a] as i64, sizes[a] as i64 + __LONG_BITS[a - 257])
+        __put(mut o, others[b] | far - __FAR[b] << back[b] as i64, back[b] as i64 + __FAR_BITS[b])
+    }
+    __put(mut o, codes[256], sizes[256] as i64)
+}
+/// Where the same bytes were before: the last place for each hash of four bytes, and for
+/// each place the one before it with the same hash. Only the low 32 bits are kept.
+struct __Places { last: [u32], before: [u32] }
+fn __hash_at(data: str, at: i64) -> i64 { (__number_at(data, at) * 2654435761 >> 17) as i64 }
+fn __note_place(mut p: __Places, data: str, at: i64) {
+    if at + 4 > len(data) { return }
+    let h = __hash_at(data, at)
+    p.before[at & 32767] = p.last[h]
+    p.last[h] = at as u32
+}
+/// The longest match for this place, as length << 16 | distance, or 0.
+fn __find_match(p: __Places, data: str, at: i64) -> i64 {
+    if at + 4 > len(data) { return 0 }
+    let most = min(len(data) - at, 258)
+    let here = __ptr(data) + at
+    var (best, size) = (0, 3)
+    var place = p.last[__hash_at(data, at)]
+    // Whatever the lists say, only what is the same counts. So old places do no harm.
+    for _ in 0..32 {
+        let back = (at as u32 - place) as i64
+        if back == 0 || back > 32768 || back > at { break }
+        if size < most && __load::<u8>(here - back + size) == __load::<u8>(here + size) {
+            var n = 0
+            while n + 8 <= most {
+                let x = __load::<u64>(here + n) ^ __load::<u64>(here - back + n)
+                if x != 0 {
+                    n += trailing_zeros(x) >> 3
+                    break
+                }
+                n += 8
+            }
+            if n + 8 > most { while n < most && __load::<u8>(here + n) == __load::<u8>(here - back + n) { n += 1 } }
+            if n > size {
+                size = n
+                best = n << 16 | back & 65535
+                if n >= 128 { break }
+            }
+        }
+        place = p.before[place as i64 & 32767]
+    }
+    best
+}
+/// Writes data[from..], for which matches may reach back to before `from`.
+fn __shrink(mut o: __Sink, mut p: __Places, data: str, from: i64, last: bool) {
+    var steps: [u32] = []
+    var (at, from) = (from, from)
+    var found = -1
+    while at < len(data) {
+        let m = if found >= 0 { found } else { __find_match(p, data, at) }
+        found = -1
+        __note_place(mut p, data, at)
+        var size = m >> 16
+        // A longer match may start one byte later.
+        if size > 0 && size < 32 {
+            found = __find_match(p, data, at + 1)
+            if found >> 16 > size { size = 0 } else { found = -1 }
+        }
+        if size == 0 {
+            push(mut steps, data[at] as u32)
+            at += 1
+        } else {
+            push(mut steps, m as u32)
+            for k in at + 1..at + size { __note_place(mut p, data, k) }
+            at += size
+        }
+        if len(steps) == 32768 {
+            __write_block(mut o, steps, data, from, at, false)
+            steps = []
+            from = at
+        }
+    }
+    if last || len(steps) > 0 { __write_block(mut o, steps, data, from, at, last) }
+}
+fn __file_start() -> __Sink {
+    var o = __Sink { text: "", hold: 0, have: 0 }
+    for b in [0x1F as u8, 0x8B, 8, 0, 0, 0, 0, 0, 0, 255] { push_byte(mut o.text, b) }
+    o
+}
+fn __file_end(mut o: __Sink, sum: u32, size: i64) {
+    __to_byte(mut o)
+    for x in [sum, size as u32] { for k in 0..4 { push_byte(mut o.text, (x >> k * 8 & 255) as u8) } }
+}
+fn __no_places() -> __Places { __Places { last: list(32768, 0 as u32), before: list(32768, 0 as u32) } }
+/// The data as a gzip file, which `gunzip` and every other program for them can read.
+fn gzip(data: str) -> str {
+    var (o, p) = (__file_start(), __no_places())
+    __shrink(mut o, mut p, data, 0, true)
+    __file_end(mut o, crc32(data), len(data))
+    o.text
+}
+/// Compresses data that comes piece by piece.
+struct Zipper { o: __Sink, p: __Places, data: str, sum: u32, size: i64 }
+fn new_zipper() -> Zipper { Zipper { o: __file_start(), p: __no_places(), data: "", sum: 0, size: 0 } }
+/// The next part of the gzip file. With it, whoever reads it has all of `piece`. That takes
+/// about 5 bytes, and very small pieces hardly get smaller, so join those first.
+fn zip_piece(mut z: Zipper, piece: str) -> str {
+    let from = len(z.data)
+    push_str(mut z.data, piece)
+    z.sum = __crc_on(z.sum, piece)
+    z.size += len(piece)
+    __shrink(mut z.o, mut z.p, z.data, from, false)
+    // An empty block that is stored as it is ends at a whole byte.
+    __put(mut z.o, 0, 3)
+    __to_byte(mut z.o)
+    for b in [0 as u8, 0, 255, 255] { push_byte(mut z.o.text, b) }
+    // Only the last 32 KB are needed. Places are kept as a number of 32 bits, whose low 15
+    // are where the one before it is.
+    if len(z.data) > 262144 {
+        let gone = len(z.data) - 32768 & -32768
+        z.data = copy(z.data[gone..])
+        for mut x in z.p.last { x -= gone as u32 }
+        for mut x in z.p.before { x -= gone as u32 }
+    }
+    replace(mut z.o.text, "")
+}
+/// The end of the file.
+fn end_zip(mut z: Zipper) -> str {
+    __write_block(mut z.o, [], "", 0, 0, true)
+    __file_end(mut z.o, z.sum, z.size)
+    replace(mut z.o.text, "")
+}

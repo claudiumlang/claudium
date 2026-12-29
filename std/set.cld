@@ -1,0 +1,74 @@
+// A set: each item once. The items sit in a plain list, `s.items`, in the order
+// they were added. Taking one out moves the last one into the gap.
+import "std/map"
+
+struct Set<T> { items: [T], marks: [u64], slots: [u64], shift: u64, seed: i64 }
+
+fn new_set<T: Key>() -> Set<T> {
+    Set { items: [], marks: __no_marks(), slots: [], shift: 56, seed: __map_seed() }
+}
+/// The same items in the same order; see also `same_items`.
+fn ==<T: Key>(a: Set<T>, b: Set<T>) -> bool { a.items == b.items }
+fn __show_Set<T>(mut to: str, s: Set<T>) {
+    push_str(mut to, "\{")
+    for i in 0..len(s.items) {
+        if i > 0 { push_str(mut to, ", ") }
+        __show(mut to, s.items[i])
+    }
+    push_str(mut to, "}")
+}
+fn set_of<T: Key>(xs: [T]) -> Set<T> {
+    var s: Set<T> = new_set()
+    for i in 0..len(xs) { _ = add(mut s, copy(__at(xs, i))) }
+    s
+}
+/// Adds an item. False if it was there already.
+fn add<T: Key>(mut s: Set<T>, move item: T) -> bool {
+    let h = __hash_key(item, s.seed)
+    if __find(s.items, s.marks, s.slots, item, h >> s.shift) >= 0 { return false }
+    __new_item(mut s, item, h)
+    true
+}
+// On its own, like `__new_entry`.
+fn __new_item<T>(mut s: Set<T>, move item: T, h: u64) {
+    _ = __add_key(mut s.items, mut s.marks, mut s.slots, mut s.shift, item, h, s.seed)
+}
+fn has_item<T: Key>(s: Set<T>, item: T) -> bool {
+    __find_place(s.items, s.marks, s.slots, item, __hash_key(item, s.seed) >> s.shift, false) >= 0
+}
+/// Takes an item out. False if it was not there.
+fn take_out<T: Key>(mut s: Set<T>, item: T) -> bool {
+    if len(s.items) == 0 { return false }
+    let moved = __hash_ahead(__at(s.items, len(s.items) - 1), s.marks, s.slots, s.shift, s.seed)
+    let w = __hash_key(item, s.seed) >> s.shift
+    let place = __find_place(s.items, s.marks, s.slots, item, w, true)
+    if place < 0 { return false }
+    _ = __drop_key(mut s.items, mut s.marks, mut s.slots, place, w, moved)
+    true
+}
+/// Everything in either one.
+fn union<T: Key>(a: Set<T>, b: Set<T>) -> Set<T> {
+    var s = copy(a)
+    for i in 0..len(b.items) { _ = add(mut s, copy(__at(b.items, i))) }
+    s
+}
+/// What both have.
+fn common<T: Key>(a: Set<T>, b: Set<T>) -> Set<T> {
+    __only(a, b, true)
+}
+/// What `a` has and `b` does not.
+fn minus<T: Key>(a: Set<T>, b: Set<T>) -> Set<T> {
+    __only(a, b, false)
+}
+fn __only<T>(a: Set<T>, b: Set<T>, both: bool) -> Set<T> {
+    var s: Set<T> = new_set()
+    for i in 0..len(a.items) {
+        if has_item(b, __at(a.items, i)) == both { _ = add(mut s, copy(__at(a.items, i))) }
+    }
+    s
+}
+fn same_items<T: Key>(a: Set<T>, b: Set<T>) -> bool {
+    if len(a.items) != len(b.items) { return false }
+    for i in 0..len(a.items) { if !has_item(b, __at(a.items, i)) { return false } }
+    true
+}

@@ -1,0 +1,103 @@
+// Loop names, ranges, steps, x.f(y), long strings and number formats.
+fn twice(x: i64) -> i64 { x * 2 }
+fn add(x: i64, y: i64) -> i64 { x + y }
+fn joined<T>(xs: [T], by: str) -> str {
+    var s = ""
+    for i, x in xs { if i > 0 { s += by }; s += "{x}" }
+    s
+}
+struct Shape { len: i64, scale: fn(i64) -> i64 }
+fn width(s: Shape) -> i64 { s.len * 10 }
+fn consume(move s: str) -> i64 { len(s) }
+fn make(n: i64) -> Shape { Shape { len: n, scale: fn(x) { x * n } } }
+fn step_of(n: i64) -> i64 { n }
+
+fn main() {
+    for _ in 0..2 { _ = len("x") }
+    var seen: [i64] = []
+    rows: for y in 0..5 {
+        let held = "row {y}"
+        for x in 0..5 {
+            if x == 3 { continue rows }
+            if y == 2 { break rows }
+            let more = "{held} {x}"
+            if len(more) > 0 { push(mut seen, y * 10 + x) }
+        }
+        print("never {held}")
+    }
+    print(seen)
+    //> [0, 1, 2, 10, 11, 12]
+    var n = 0
+    outer: while true { while true { n += 1; if n > 3 { break outer } } }
+    print(n)
+    //> 4
+
+    var bytes = 0
+    for b in 250 as u8..=255 { bytes += b as i64 }
+    for b in -128 as i8..=127 { bytes += b as i64 }
+    print(bytes)
+    //> 1387
+    let show = fn(xs: [i64]) { print(joined(xs, " ")) }
+    var r: [i64] = []
+    for i in 0..10 by 4 { push(mut r, i) }
+    for i in 0..=8 by 4 { push(mut r, i) }
+    for i in 0..8 by 4 { push(mut r, i) }
+    for i in 3..3 by 1 { push(mut r, 99) }
+    for i in 3..=3 { push(mut r, i) }
+    for i in 4..=3 { push(mut r, 99) }
+    show(r)
+    //> 0 4 8 0 4 8 0 4 3
+    clear(mut r)
+    for i in 3..0 by -1 { push(mut r, i) }
+    for i in 3..=0 by -step_of(2) { push(mut r, i) }
+    for i in 200 as u8..=0 by -100 { push(mut r, i as i64) }
+    for i in 9223372036854775800..9223372036854775807 by 5 { push(mut r, i) }
+    for i in 0..3 by -1 { push(mut r, 99) }
+    show(r)
+    //> 3 2 1 3 1 200 100 0 9223372036854775800 9223372036854775805
+    let xs = [10, 20, 30, 40]
+    print("{xs[1..=2]} {xs[..=0]}")
+    //> [20, 30] [10]
+
+    print(5.twice().add(1).twice())
+    //> 22
+    print([1, 2].joined("+").len())
+    //> 3
+    let s = make(3)
+    print("{s.len} {s.width()} {s.scale(5)} {make(4).width()} {s.len.twice()}")
+    //> 3 30 15 40 6
+    print("ab{1}".consume() + xs.sum::<i64>())
+    //> 103
+    let o: Option<i64> = Some(4)
+    print("{o.is_some()} {o.unwrap()} {o.unwrap_or(1)}")
+    //> true 4 4
+
+    let name = "you"
+    let text = """
+        Dear {name},
+          "quoted" \{braces\} and\ttabs
+
+        {1 + 1} lines
+        """
+    print(text)
+    //> Dear you,
+    //>   "quoted" {braces} and	tabs
+    //>
+    //> 2 lines
+    print("[{"""
+    """}]")
+    //> []
+
+    print("[{42:6}] [{42:<6}] [{-42:06}] [{255:x}] [{-1 as i8:x}] [{5:08b}] [{7:>3}]")
+    //> [    42] [42    ] [-00042] [ff] [ff] [00000101] [  7]
+    print("[{3.14159:.2}] [{-3.14159:8.2}] [{2.5 as f32:08.3}] [{1.0:<6}] [{2.0:.0}]")
+    //> [3.14] [   -3.14] [0002.500] [1.0   ] [2]
+    print("[{"né":4}] [{"ab":>4}] [{true:6}] [{Some(1):10}] [{"long":2}]")
+    //> [né  ] [  ab] [true  ] [Some(1)   ] [long]
+    var log = "log"
+    for i in 0..3 { log += "{i:3}" }
+    print(log)
+    //> log  0  1  2
+    print("{0:x} {0 as u8:b} {xs.len():4}")
+    //> 0 0    4
+}

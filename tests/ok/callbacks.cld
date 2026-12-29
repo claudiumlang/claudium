@@ -1,0 +1,55 @@
+//skip linux-arm64 wasm windows macos-arm64 macos-x64
+import "std/thread"
+
+// C calling back into Claudium, and threads in a program that uses C.
+extern "c" {
+    fn qsort(mut items: [i32; 5], count: u64, size: u64, order: fn(Num, Num) -> i32)
+    fn bsearch(key: Num, items: [i32; 5], count: u64, size: u64, order: fn(Num, Num) -> i32) -> ptr
+    fn signal(which: i32, handler: fn(i32)) -> ptr
+    fn raise(which: i32) -> i32
+    fn tdestroy(root: ptr, free: fn(ptr))
+    fn malloc(size: u64) -> ptr
+    fn free(p: ptr)
+}
+struct Num { v: i32 }
+struct Table { order: ptr, n: i32 }
+
+fn upward(a: Num, b: Num) -> i32 { a.v - b.v }
+fn on_signal(which: i32) { print("signal {which}") }
+
+fn main() {
+    var xs: [i32; 5] = [5, 3, 9, 1, 7]
+    qsort(mut xs, 5, 4, upward)
+    print(xs)
+    //> [1, 3, 5, 7, 9]
+    qsort(mut xs, 5, 4, fn(a, b) { b.v - a.v })
+    print(xs)
+    //> [9, 7, 5, 3, 1]
+    print(bsearch(Num { v: 4 }, xs, 5, 4, fn(a, b) { b.v - a.v }) == null)
+    //> true
+    signal(10, on_signal)
+    raise(10)
+    //> signal 10
+    tdestroy(null, null)
+    let t = Table { order: address(upward), n: 1 }
+    print(t.order != null)
+    //> true
+    // malloc keeps state for each thread, which must be C's own.
+    let sums = par_map(list(200, 100), fn(n) {
+        var ok = 0
+        for i in 0..n {
+            let p = malloc(100)
+            if p != null { ok += 1 }
+            free(p)
+        }
+        ok
+    })
+    print(sum(sums))
+    //> 20000
+    var ts: [Thread<str>] = []
+    for i in 0..30 { push(mut ts, spawn(fn() { "t{i}" })) }
+    var all = ""
+    while true { match move pop(mut ts) { Some(t) => all += wait(t), None => break } }
+    print(len(all))
+    //> 80
+}

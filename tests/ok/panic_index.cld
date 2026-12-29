@@ -1,0 +1,11 @@
+fn main() {
+    let xs = [1, 2, 3]
+    print("before")
+    for i in 0..5 { print(xs[i]) }
+}
+//> before
+//> 1
+//> 2
+//> 3
+//stderr panic at panic_index.cld:4:29: position 3 is out of range, the length is 3
+//exit 101

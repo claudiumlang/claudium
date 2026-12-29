@@ -1,0 +1,147 @@
+//skip wasm
+//> 9 6 700 9 6 7 |
+//> 6
+//> 6
+//> 2 3 22
+//> 6
+//> 3
+//> unlock 7
+//> Holder { b: Big { xs: [4, 1, 81], name: "bigger" }, k: 80 }
+//> true 4 3 [1, 81]
+//> 4 1 81 bigger
+//> new
+//> 30 -2 2.0 true 3
+//> 1,2,3,3 6 Some(5)
+//> 80
+//> -2 Add(Neg(Neg(Num(4))), Add(Zero, Neg(Num(6))))
+//> Neg(Num(1))
+//> 2
+//> true
+//> Neg(Neg(Num(4))) Neg(Num(6))
+//> <20>
+//> 3.0
+//> nothing
+//> 1 4 0
+//> 8
+//> 1 two
+import "std/thread"
+interface Step { fn step(mut self) -> i64 fn peek_it(self) -> i64 }
+struct Up { n: i64, log: [str] }
+impl Step for Up {
+    fn step(mut self) -> i64 { self.n += 1; push(mut self.log, "up {self.n}"); self.n }
+    fn peek_it(self) -> i64 { self.n }
+}
+impl Step for i64 {
+    fn step(mut self) -> i64 { self -= 1; self }
+    fn peek_it(self) -> i64 { self }
+}
+struct Lock { id: i64, drop unlock }
+fn unlock(mut l: Lock) { print("unlock {l.id}") }
+impl Step for Lock {
+    fn step(mut self) -> i64 { self.id * 100 }
+    fn peek_it(self) -> i64 { self.id }
+}
+fn pick(k: i64) -> any Step {
+    if k == 0 { return 10 }
+    if k == 1 { Up { n: 5, log: [] } } else { Lock { id: k } }
+}
+struct Machine { parts: [any Step], main: box any Step, spare: Option<any Step> }
+
+struct Big { xs: [i64], name: str }
+struct Holder { b: box Big, k: box i64 }
+fn grow(mut b: Big) { push(mut b.xs, len(b.xs)) }
+fn first(b: Big) -> i64 { b.xs[0] }
+fn take_big(move b: Big) -> str { move b.name }
+fn bump(mut n: i64) { n += 1 }
+fn unwrap_it(o: box Option<i64>) -> Option<i64> { Some(copy(o)? + 1) }
+
+enum Expr { Num(i64), Add(box Expr, box Expr), Neg(box Expr), Zero }
+fn eval(e: Expr) -> i64 {
+    match e { Num(n) => n, Add(a, b) => eval(a) + eval(b), Neg(x) => -eval(x), Zero => 0 }
+}
+fn simple(move e: Expr) -> Expr {
+    match move e {
+        Neg(Neg(x)) => simple(x)
+        Neg(x) => Neg(simple(x))
+        Add(Zero, x) => simple(x)
+        Add(x, Zero) => simple(x)
+        other => other
+    }
+}
+fn negate_all(mut e: Expr) {
+    match mut e {
+        Num(n) => { n = -n }
+        Add(a, b) => { negate_all(mut a); negate_all(mut b) }
+        Neg(x) => negate_all(mut x)
+        Zero => {}
+    }
+}
+interface Convert { fn to<U>(self, f: fn(i64) -> U) -> U }
+impl Convert for i64 { fn to<U>(self, f: fn(i64) -> U) -> U { f(self) } }
+interface Named { fn label(self) -> str { "nothing" } }
+impl Named for bool {}
+fn apply<T>(xs: [T], f: fn(T) -> i64) -> i64 {
+    var n = 0
+    for x in xs { n += f(x) }
+    n
+}
+fn main() {
+    var all = [pick(0), pick(1), pick(7)]
+    for mut p in all { write("{step(mut p)} ") }
+    for p in all { write("{p.peek_it()} ") }
+    print("|")
+    var m = Machine { parts: all, main: pick(1), spare: Some(3) }
+    print(step(mut m.main))
+    print(m.main.peek_it())
+    if mut m.spare is Some(s) { step(mut s) }
+    print("{unwrap(copy(m.spare)).peek_it()} {len(m.parts)} {apply(m.parts, peek_it)}")
+    let f: fn(any Step) -> i64 = peek_it
+    print(f(m.parts[1]))
+    print(f(Up { n: 3, log: ["x"] }))
+    drop(m)
+
+    var h = Holder { b: Big { xs: [4], name: "big" }, k: 5 }
+    grow(mut h.b)
+    bump(mut h.k)
+    h.k += 2
+    h.k = h.k * 10
+    h.b.name += "ger"
+    push(mut h.b.xs, h.k as i64 + 1)
+    print(h)
+    let h2 = copy(h)
+    print("{h == h2} {first(h.b)} {len(h.b.xs)} {h.b.xs[1..]}")
+    for x in h.b.xs { write("{x} ") }
+    let plain: Big = move h.b
+    print(plain.name)
+    h.b = Big { xs: [], name: "new" }
+    print(take_big(move h.b))
+    var room = [10, 20, 30]
+    let at = box 2
+    print("{room[at]} {-at} {at as f64} {at > 1} {1 + at}")
+    let list: box [i64] = [1, 2, 3]
+    for x in list { write("{x},") }
+    print("{len(list)} {sum(list)} {unwrap_it(box Some(4))}")
+    let old = replace(mut h.k, 1)
+    print(old)
+
+    let e = Add(Neg(Neg(Num(4))), Add(Zero, Neg(Num(6))))
+    print("{eval(e)} {simple(copy(e))}")
+    print(simple(Neg(Neg(Neg(Num(1))))))
+    var e2 = copy(e)
+    negate_all(mut e2)
+    print(eval(e2))
+    print(e is Add(Neg(Neg(Num(4))), _))
+    if e is Add(a, Add(Zero, b)) { print("{a} {b}") }
+    print(20.to(fn(x) { "<{x}>" }))
+    print(3.to::<f64>(fn(x) { x as f64 }))
+    print(true.label())
+    let kept: any Step = Up { n: 1, log: [] }
+    let show = fn() { kept.peek_it() }
+    let more = fn(k: i64) -> any Step { if k > 0 { k } else { Up { n: 0, log: [] } } }
+    print("{show()} {more(4).peek_it()} {more(0).peek_it()}")
+    let t = spawn(fn() { let s: any Step = Up { n: 8, log: ["a"] }; s })
+    print(wait(t).peek_it())
+    let both = (box 1, box "two")
+    let (a, b) = both
+    print("{a} {b}")
+}

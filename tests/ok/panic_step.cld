@@ -1,0 +1,4 @@
+//exit 101
+//stderr panic at panic_step.cld:4:46: the step of a loop must be more than 0
+fn zero() -> i64 { 0 }
+fn main() { let n = zero(); for i in 0..3 by n { print(i) } }

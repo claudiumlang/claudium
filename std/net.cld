@@ -1,0 +1,471 @@
+// TCP and UDP, over IPv4 and IPv6. A connection is a `Stream`, as files are:
+// `read_some`, `next_line`, `write_text` and the others in "std/io" work on it.
+import "std/io"
+
+struct Listener { fd: i64, drop __close_listener }
+struct Udp { fd: i64, v6: bool, drop __close_udp }
+
+fn __close_listener(mut l: Listener) { __syscall(3, l.fd) }
+fn __close_udp(mut u: Udp) { __syscall(3, u.fd) }
+
+// ---- addresses: 4 or 16 bytes ----
+
+fn __v4(text: str) -> Option<str> {
+    var raw = ""
+    var (n, digits) = (0, 0)
+    for i in 0..=len(text) {
+        let c = if i < len(text) { text[i] } else { '.' }
+        if c == '.' {
+            if digits == 0 || n > 255 || len(raw) == 4 { return None }
+            push_byte(mut raw, n as u8)
+            n = 0
+            digits = 0
+        } else {
+            // "010" means 8 to some programs and 10 to others.
+            if c < '0' || c > '9' || digits == 3 || digits == 1 && n == 0 { return None }
+            n = n * 10 + (c - '0') as i64
+            digits += 1
+        }
+    }
+    if len(raw) == 4 { Some(raw) } else { None }
+}
+fn __v6(text: str) -> Option<str> {
+    var raw = ""
+    // Where `::` stands for the missing zeros.
+    var gap = -1
+    var i = 0
+    if len(text) >= 2 && text[0] == ':' && text[1] == ':' {
+        gap = 0
+        i = 2
+    }
+    while i < len(text) {
+        var (n, digits, start) = (0, 0, i)
+        while i < len(text) && __hex_digit(text[i]) >= 0 {
+            n = n * 16 + __hex_digit(text[i])
+            digits += 1
+            i += 1
+            if digits > 4 { return None }
+        }
+        if i < len(text) && text[i] == '.' {
+            let Some(tail) = __v4(text[start..]) else { return None }
+            push_str(mut raw, tail)
+            break
+        }
+        if digits == 0 { return None }
+        push_byte(mut raw, (n >> 8) as u8)
+        push_byte(mut raw, (n & 255) as u8)
+        if i == len(text) { break }
+        if text[i] != ':' || i + 1 == len(text) { return None }
+        i += 1
+        if text[i] == ':' {
+            if gap >= 0 { return None }
+            gap = len(raw)
+            i += 1
+        }
+        if len(raw) > 16 { return None }
+    }
+    if gap < 0 { return if len(raw) == 16 { Some(raw) } else { None } }
+    if len(raw) > 14 { return None }
+    var full = copy(raw[..gap])
+    while len(full) < 16 - (len(raw) - gap) { push_byte(mut full, 0) }
+    push_str(mut full, raw[gap..])
+    Some(full)
+}
+fn __hex_digit(c: u8) -> i64 {
+    match c {
+        '0'..='9' => (c - '0') as i64
+        'a'..='f' => (c - 'a') as i64 + 10
+        'A'..='F' => (c - 'A') as i64 + 10
+        _ => -1
+    }
+}
+fn __raw_address(text: str) -> Option<str> {
+    if __v4(text) is Some(raw) { Some(copy(raw)) } else { __v6(text) }
+}
+fn __show_address(raw: str) -> str {
+    if len(raw) == 4 { return "{raw[0]}.{raw[1]}.{raw[2]}.{raw[3]}" }
+    // The longest run of zeros is written `::`.
+    var (gap, size) = (-1, 1)
+    for i in 0..8 {
+        var n = 0
+        while i + n < 8 && __pair_at(raw, 2 * (i + n)) == 0 { n += 1 }
+        if n > size {
+            gap = i
+            size = n
+        }
+    }
+    var out = ""
+    var i = 0
+    while i < 8 {
+        if i == gap {
+            push_str(mut out, "::")
+            i += size
+        } else {
+            if i > 0 && out[len(out) - 1] != ':' { push_byte(mut out, ':') }
+            push_str(mut out, "{__pair_at(raw, 2 * i):x}")
+            i += 1
+        }
+    }
+    out
+}
+fn __socket_address(raw: str, port: i64) -> Result<str, str> {
+    if port < 0 || port > 65535 { return Err("{port} is not a port, those go from 0 to 65535") }
+    var a = if len(raw) == 4 { "\x02\0" } else { "\x0A\0" }
+    push_byte(mut a, (port >> 8) as u8)
+    push_byte(mut a, (port & 255) as u8)
+    if len(raw) == 4 { push_str(mut a, "{raw}\0\0\0\0\0\0\0\0") } else { push_str(mut a, "\0\0\0\0{raw}\0\0\0\0") }
+    Ok(a)
+}
+/// Address and port out of what the system filled in.
+fn __read_address(a: str) -> (str, i64) {
+    let port = a[2] as i64 << 8 | a[3] as i64
+    (__show_address(if a[0] == 2 { copy(a[4..8]) } else { copy(a[8..24]) }), port)
+}
+fn __room_for_address() -> str {
+    "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0{""}"
+}
+
+// ---- names ----
+
+/// Two bytes as a number; -1 past the end.
+fn __pair_at(s: str, at: i64) -> i64 {
+    if at < 0 || at + 2 > len(s) { return -1 }
+    s[at] as i64 << 8 | s[at + 1] as i64
+}
+fn __question(host: str, kind: i64) -> Option<str> {
+    var q = ""
+    var from = 0
+    let n = if len(host) > 0 && host[len(host) - 1] == '.' { len(host) - 1 } else { len(host) }
+    if n == 0 || n > 253 { return None }
+    for i in 0..=n {
+        if i == n || host[i] == '.' {
+            if i == from || i - from > 63 { return None }
+            push_byte(mut q, (i - from) as u8)
+            push_str(mut q, host[from..i])
+            from = i + 1
+        } else {
+            match host[i] {
+                'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' => {}
+                _ => return None
+            }
+        }
+    }
+    push_str(mut q, "\0\0")
+    push_byte(mut q, kind as u8)
+    push_str(mut q, "\0\x01")
+    Some(q)
+}
+/// The addresses in an answer to this question. None if it is something else.
+fn __answers(a: str, id: str, question: str, kind: i64) -> Option<[str]> {
+    if len(a) < 12 + len(question) || a[..2] != id || a[2] & 0x80 == 0 { return None }
+    if a[12..12 + len(question)] != question { return None }
+    var found: [str] = []
+    var at = 12 + len(question)
+    for _ in 0..__pair_at(a, 6) {
+        // The name: pieces with their lengths, up to a zero or a jump elsewhere.
+        while at < len(a) && a[at] != 0 && a[at] < 0xC0 { at += a[at] as i64 + 1 }
+        at += if at < len(a) && a[at] >= 0xC0 { 2 } else { 1 }
+        let size = __pair_at(a, at + 8)
+        if size < 0 || at + 10 + size > len(a) { break }
+        if __pair_at(a, at) == kind && size == (if kind == 1 { 4 } else { 16 }) { push(mut found, copy(a[at + 10..at + 10 + size])) }
+        at += 10 + size
+    }
+    Some(found)
+}
+/// The whole answer over TCP, where the length comes first.
+fn __ask_again(raw: str, message: str, until: f64) -> Result<str, str> {
+    var s = __connect_to(raw, 53, 1, __left(until, 2.5)?)?
+    var size = ""
+    push_byte(mut size, (len(message) >> 8) as u8)
+    push_byte(mut size, (len(message) & 255) as u8)
+    _ = write_text(mut s, "{size}{message}")?
+    let n = read_bytes(mut s, 2)?
+    if len(n) < 2 { return Err("the name server does not answer") }
+    read_bytes(mut s, __pair_at(n, 0))
+}
+/// How long one wait may take if all must be over at `until`.
+fn __left(until: f64, most: f64) -> Result<f64, str> {
+    let left = until - __moment()
+    if left <= 0.0 { Err(__error(-110)) } else { Ok(min(left, most)) }
+}
+fn __ask(server: str, host: str, kind: i64, until: f64) -> Result<[str], str> {
+    let Some(raw) = __raw_address(server) else { return Err("{server} is not an address") }
+    let Some(question) = __question(host, kind) else { return Err("{host} is not a host name") }
+    let random: [u16; 1] = [0]
+    let r = __syscall(318, __addr(random), 2, 0)
+    if r < 0 { return Err(__error(r)) }
+    var id = ""
+    push_byte(mut id, (random[0] >> 8) as u8)
+    push_byte(mut id, (random[0] & 255) as u8)
+    // Only the server's own answers get through a connected socket.
+    var s = __connect_to(raw, 53, 2, __left(until, 2.5)?)?
+    for _ in 0..2 {
+        wait_at_most(mut s, __left(until, 2.5)?)
+        let message = "{id}\x01\0\0\x01\0\0\0\0\0\0{question}"
+        _ = write_text(mut s, message)?
+        while read_some(mut s, 65536) is Ok(a) {
+            if __answers(a, id, question, kind) is Some(found) {
+                let code = a[3] & 15
+                if code == 3 { return Err("there is no host called {host}") }
+                if code != 0 { return Err("the name server cannot find {host}") }
+                // It did not fit in one packet. If the rest is not to be had, use what is there.
+                if a[2] & 2 != 0 && __ask_again(raw, message, until) is Ok(b) && __answers(b, id, question, kind) is Some(whole) {
+                    return Ok(copy(whole))
+                }
+                return Ok(copy(found))
+            }
+        }
+    }
+    Err("the name server does not answer")
+}
+fn __words(line: str) -> [str] {
+    var all: [str] = []
+    var from = 0
+    for i in 0..=len(line) {
+        if i < len(line) && line[i] != ' ' && line[i] != '\t' && line[i] != '#' { continue }
+        if i > from { push(mut all, copy(line[from..i])) }
+        if i < len(line) && line[i] == '#' { break }
+        from = i + 1
+    }
+    all
+}
+fn __table(path: str) -> [[str]] {
+    var all: [[str]] = []
+    if open_file(path) is Ok(f) {
+        var s = move f
+        while next_line(mut s) is Ok(Some(line)) { push(mut all, __words(line)) }
+    }
+    all
+}
+fn __same_host(a: str, b: str) -> bool {
+    if len(a) != len(b) { return false }
+    for i in 0..len(a) {
+        let (x, y) = (a[i] | 32, b[i] | 32)
+        if a[i] != b[i] && (x != y || x < 'a' || x > 'z') { return false }
+    }
+    true
+}
+/// The addresses that nobody has to be asked for.
+fn __known(host: str) -> [str] {
+    if __raw_address(host) is Some(raw) { return [copy(raw)] }
+    var found: [str] = []
+    // `localhost.` is the same name.
+    let name = copy(host[..if len(host) > 0 && host[len(host) - 1] == '.' { len(host) - 1 } else { len(host) }])
+    for line in __table("/etc/hosts") {
+        for i in 1..len(line) {
+            if __same_host(line[i], name) && __raw_address(line[0]) is Some(raw) { push(mut found, copy(raw)) }
+        }
+    }
+    if len(found) == 0 && __same_host(name, "localhost") { push(mut found, "\x7F\0\0\x01") }
+    found
+}
+/// Asks the name servers: `kind` 1 is for IPv4 addresses, 28 for IPv6.
+fn __asked(host: str, kind: i64, until: f64) -> Result<[str], str> {
+    var servers: [str] = []
+    for line in __table("/etc/resolv.conf") {
+        if len(line) > 1 && line[0] == "nameserver" { push(mut servers, copy(line[1])) }
+    }
+    if len(servers) == 0 { push(mut servers, "127.0.0.1") }
+    var trouble = ""
+    for server in servers {
+        match move __ask(server, host, kind, until) {
+            Ok(found) => return Ok(found)
+            Err(e) => trouble = e
+        }
+    }
+    Err(trouble)
+}
+/// The IPv4 addresses, or the IPv6 ones if there are none.
+fn __look_up(host: str) -> Result<[str], str> {
+    let known = __known(host)
+    if len(known) > 0 { return Ok(known) }
+    let v4 = __asked(host, 1, __FOREVER)?
+    if len(v4) > 0 { return Ok(v4) }
+    let v6 = __asked(host, 28, __FOREVER)?
+    if len(v6) > 0 { Ok(v6) } else { Err("{host} has no address") }
+}
+/// The addresses of a host, such as "93.184.215.14".
+fn addresses(host: str) -> Result<[str], str> {
+    var out: [str] = []
+    for raw in __look_up(host)? { push(mut out, __show_address(raw)) }
+    Ok(out)
+}
+
+// ---- TCP ----
+
+fn __set_option(fd: i64, level: i64, name: i64, on: i64) {
+    let v: [i32; 1] = [on as i32]
+    __syscall(54, fd, level, name, __addr(v), 4)
+}
+fn __limit(fd: i64, seconds: f64) {
+    let whole = floor(max(seconds, 0.0))
+    let t = [whole as i64, max(((seconds - whole) * 1000000.0) as i64, if seconds > 0.0 && whole == 0.0 { 1 } else { 0 })]
+    __syscall(54, fd, 1, 20, __ptr(t), 16)
+    __syscall(54, fd, 1, 21, __ptr(t), 16)
+}
+/// `kind` is 1 for TCP, 2 for UDP.
+fn __connect_to(raw: str, port: i64, kind: i64, seconds: f64) -> Result<Stream, str> {
+    let a = __socket_address(raw, port)?
+    var s = __stream(__syscall(41, a[0] as i64, kind + 0x80000, 0), true)?
+    wait_at_most(mut s, seconds)
+    // In a task the others go on meanwhile, and Windows and macOS have no limit of their
+    // own for this: 4 changes how the file waits.
+    let apart = __in_task() || __os() >= 2
+    if apart { __syscall(72, s.fd, 4, 2048) }
+    var r = __syscall(42, s.fd, __ptr(a), len(a))
+    if r == -115 {
+        // Not apart, all of the time is over already.
+        let trouble: [i32; 1] = [110]
+        let size: [i32; 1] = [4]
+        if apart && __await(s.fd, 4, s.limit) { __syscall(55, s.fd, 1, 4, __addr(trouble), __addr(size)) }
+        r = -(trouble[0] as i64)
+    }
+    if apart { __syscall(72, s.fd, 4, 0) }
+    if r < 0 { return Err(__error(r)) }
+    // Send small pieces at once instead of waiting for more.
+    if kind == 1 { __set_option(s.fd, 6, 1, 1) }
+    Ok(s)
+}
+const __FOREVER: f64 = 1e300
+
+/// Connects to a host name or address, which takes no longer than `seconds` altogether. No
+/// later wait on this connection does either; 0.0 means there is no limit.
+fn connect(host: str, port: i64, seconds: f64) -> Result<Stream, str> {
+    let until = if seconds > 0.0 { __moment() + seconds } else { __FOREVER }
+    var all = __known(host)
+    let ask = len(all) == 0
+    if ask {
+        all = __asked(host, 1, until)?
+        if len(all) > 0 {
+            match move __first_of(all, port, seconds, until) {
+                Ok(s) => return Ok(s)
+                // The way there may only know IPv6.
+                Err(e) => match move __asked(host, 28, until) {
+                    Ok(v6) => if len(v6) > 0 { all = v6 } else { return Err("{host}: {e}") }
+                    Err(_) => return Err("{host}: {e}")
+                }
+            }
+        } else { all = __asked(host, 28, until)? }
+        if len(all) == 0 { return Err("{host} has no address") }
+    }
+    match move __first_of(all, port, seconds, until) {
+        Ok(s) => Ok(s)
+        Err(e) => Err("{host}: {e}")
+    }
+}
+/// A connection to the first address where somebody answers.
+fn __first_of(addresses: [str], port: i64, seconds: f64, until: f64) -> Result<Stream, str> {
+    var trouble = __error(-110)
+    for i, raw in addresses {
+        // Each may take its share of the time, but not less than 2 seconds.
+        let left = until - __moment()
+        if left <= 0.0 { break }
+        let share = if seconds > 0.0 { min(left, max(left / (len(addresses) - i) as f64, 2.0)) } else { 0.0 }
+        match move __connect_to(raw, port, 1, share) {
+            Ok(done) => {
+                var s = move done
+                wait_at_most(mut s, seconds)
+                return Ok(s)
+            }
+            Err(e) => trouble = e
+        }
+    }
+    Err(trouble)
+}
+/// From now on, waiting to read or write fails after this many seconds.
+fn wait_at_most(mut s: Stream, seconds: f64) {
+    s.limit = max(seconds, 0.0)
+    if s.patience > 0.0 { s.patience = s.limit }
+    __limit(s.fd, seconds)
+}
+/// Tells the other side that nothing more will be written.
+fn end_writing(mut s: Stream) {
+    if s.over is Some(f) { _ = f(2, 0, 0, s.limit, s.patience) }
+    __syscall(48, s.fd, 1)
+}
+fn __bound(address: str, port: i64, kind: i64) -> Result<i64, str> {
+    let Some(raw) = __raw_address(address) else { return Err("{address} is not an address") }
+    let a = __socket_address(raw, port)?
+    let fd = __syscall(41, a[0] as i64, kind + 0x80000, 0)
+    if fd < 0 { return Err(__error(fd)) }
+    // A TCP server can start again at once after it stopped.
+    if kind == 1 { __set_option(fd, 1, 2, 1) }
+    var r = __syscall(49, fd, __ptr(a), len(a))
+    if r >= 0 && kind == 1 { r = __syscall(50, fd, 4096) }
+    if r < 0 {
+        __syscall(3, fd)
+        return Err(__error(r))
+    }
+    Ok(fd)
+}
+/// Waits for connections. "127.0.0.1" can only be reached from this computer,
+/// "0.0.0.0" from everywhere, "::" also over IPv6. Port 0 picks a free one.
+fn listen(address: str, port: i64) -> Result<Listener, str> {
+    Ok(Listener { fd: __bound(address, port, 1)? })
+}
+/// The next connection, and the address it comes from.
+fn accept(l: Listener) -> Result<(Stream, str), str> {
+    // Many at once must not keep the tasks for those we have from going on, nor all end
+    // up in the first of several loops that wait here.
+    if __in_task() { _ = __park(0, 0, 0.0) }
+    let a = __room_for_address()
+    let size: [i32; 1] = [28]
+    while true {
+        // Someone else may take the connection we were told about; then this must
+        // not wait for the next one while other tasks could go on.
+        if __in_task() { __syscall(72, l.fd, 4, 2048) }
+        let fd = __syscall(288, l.fd, __ptr(a), __addr(size), 0x80000)
+        if fd == -11 {
+            if __in_task() { _ = __park(l.fd, 1, 0.0) } else { __syscall(72, l.fd, 4, 0) }
+            continue
+        }
+        // Interrupted, or gone again before we looked.
+        if fd == -4 || fd == -103 { continue }
+        let s = __stream(fd, true)?
+        __set_option(fd, 6, 1, 1)
+        let (from, _) = __read_address(a)
+        return Ok((s, from))
+    }
+    Err("")
+}
+fn __port_of(fd: i64) -> i64 {
+    let a = __room_for_address()
+    let size: [i32; 1] = [28]
+    __syscall(51, fd, __ptr(a), __addr(size))
+    __read_address(a).1
+}
+fn port_of(l: Listener) -> i64 { __port_of(l.fd) }
+
+// ---- UDP ----
+
+/// Packets can get lost, come twice or in another order. Port 0 picks a free one.
+fn open_udp(address: str, port: i64) -> Result<Udp, str> {
+    Ok(Udp { fd: __bound(address, port, 2)?, v6: __v6(address) is Some(_) })
+}
+fn udp_port(u: Udp) -> i64 { __port_of(u.fd) }
+/// Sends one packet to an address, not a host name.
+fn send_to(u: Udp, data: str, address: str, port: i64) -> Result<i64, str> {
+    let Some(raw) = __raw_address(address) else { return Err("{address} is not an address") }
+    let full = if u.v6 && len(raw) == 4 { "\0\0\0\0\0\0\0\0\0\0\xFF\xFF{raw}" } else { copy(raw) }
+    let a = __socket_address(full, port)?
+    let n = __syscall(44, u.fd, __ptr(data), len(data), 0x4000, __ptr(a), len(a))
+    if n < 0 { Err(__error(n)) } else { Ok(n) }
+}
+/// The next packet, with the address and port it came from. Fails after this
+/// many seconds, or never if that is 0.0.
+fn receive_from(u: Udp, seconds: f64) -> Result<(str, str, i64), str> {
+    __limit(u.fd, seconds)
+    let a = __room_for_address()
+    let size: [i32; 1] = [28]
+    var data = ""
+    __grow_str(mut data, 65536)
+    var n = -4
+    while n == -4 {
+        n = __syscall(45, u.fd, __ptr(data), 65536, if __in_task() { 64 } else { 0 }, __ptr(a), __addr(size))
+        if n == -11 && __in_task() && __await(u.fd, 1, max(seconds, 0.0)) { n = -4 }
+    }
+    if n < 0 { return Err(__error(n)) }
+    __set_len(data, n)
+    let (from, port) = __read_address(a)
+    Ok((data, from, port))
+}

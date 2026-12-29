@@ -1,0 +1,4 @@
+import "more/units"
+struct Box { w: f64, h: f64 }
+fn box_area(b: Box) -> f64 { b.w * b.h * per_unit() }
+fn helper() -> str { "from shapes" }

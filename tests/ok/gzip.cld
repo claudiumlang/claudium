@@ -1,0 +1,104 @@
+//> ok
+// Compression, against files that zlib made.
+import "std/crypto"
+import "std/gzip"
+import "std/random"
+import "std/text"
+
+fn check(ok: bool, what: str) { if !ok { panic(what) } }
+fn from(code: str) -> str { unwrap(from_hex(code)) }
+fn there_and_back(s: str, most: i64) {
+    let z = gzip(s)
+    check(gunzip(z, len(s)) == Ok(copy(s)), "back again, {len(s)}")
+    check(len(z) <= most, "{len(s)} became {len(z)}")
+    if len(s) > 0 { check(gunzip(z, len(s) - 1) == Err("the result is larger than {len(s) - 1} bytes"), "limit") }
+}
+/// Compressed and back in pieces of up to `top` bytes. Each has to arrive as a whole.
+fn in_pieces(s: str, top: i64) {
+    var (z, u, r) = (new_zipper(), new_unzipper(len(s)), rng(top))
+    var (all, back, at) = ("", "", 0)
+    while at < len(s) {
+        let n = min(1 + below(mut r, top), len(s) - at)
+        let small = zip_piece(mut z, copy(s[at..at + n]))
+        at += n
+        push_str(mut all, small)
+        for part in [copy(small[..len(small) / 2]), copy(small[len(small) / 2..])] { push_str(mut back, unwrap(unzip_piece(mut u, part))) }
+        check(back == s[..at], "piece up to {at}")
+    }
+    check(end_unzip(u) is Err(_), "not the end yet")
+    let rest = end_zip(mut z)
+    push_str(mut all, rest)
+    check(unwrap(unzip_piece(mut u, rest)) == "" && end_unzip(u) == Ok(true), "the end")
+    check(gunzip(all, len(s)) == Ok(copy(s)), "as a whole")
+    if len(s) > 0 {
+        var few = new_unzipper(len(s) - 1)
+        check(unzip_piece(mut few, all) is Err(_), "limit in pieces")
+    }
+}
+fn main() {
+    check(crc32("123456789") == 0xCBF43926 && crc32("") == 0, "crc32")
+    let text = "the quick brown fox, the quick brown dog, the lazy fox"
+    // Stored, with the usual codes, with codes of its own, only Huffman, only repeats.
+    for z in ["1f8b0800000000000403013600c9ff74686520717569636b2062726f776e20666f782c2074686520717569636b2062726f776e20646f672c20746865206c617a7920666f78092f7d7336000000", "1f8b08000000000002032bc94855282ccd4cce56482aca2fcf5348cbafd0512841134cc94f8708e624565582940000092f7d7336000000", "1f8b08000000000002032bc94855282ccd4cce56482aca2fcf5348cbafd0512841134cc94f8708e624565582940000092f7d7336000000", "1f8b080000000000020305c1810d80200c00c1557e0096122c9460682025a0d37be72a8c5553234edb9d6c27e02a8c5553234edb9ddb4ac05578aeef25dbf901092f7d7336000000", "1f8b080000000000020305c1810d80200c00c1557e0096122c9460682025a0d37be72a8c5553234edb9d6c27e02a8c5553234edb9ddb4ac05578aeef25dbf901092f7d7336000000"] {
+        check(gunzip(from(z), 1000) == Ok(copy(text)), z)
+    }
+    var long = ""
+    for i in 0..300 { push_str(mut long, "{i * i % 977},") }
+    let own = from("1f8b08000000000002031593d911c43008431be2235c06fa6f2c4f33bbe324609084f8ccadeccc9f455b3eabb357b66efe7de6c15945948c23859c68ce3dcb28f2b94d5e15e796759cf53c7be43dcee17df8bec48fbc53fe987b98cf59d45a3aa52eacde58d3ea45da7cc5b5b19db06b4a80e2059d41d8eaa654ba700eefcbf7237e65f191e26b95694de8017c8ec69e466f5f351c2aac351c07dadb69defca07547081a47a828cc09ac88b0046ee7da2365e945eda050eea30f30921ef476fe01e17a0840930547a545423004817eee60e01344385f224f223a720cc051763eb850dc299ca8d88714019905612332ea40993a810ab50806c27bf441ef1ac2cced068890a9934a304040f8348f2bbe5f529ca2f43e27f553297837243f4b26f668741fb818517f8b90b880ab45fa7ce8c2e45215d20e69027c3d4045e4e06a537951d58fef94d862eacca2a1b6000f0cd1dc5df10a7290fa68131078e4df7bd4070d922067a1c08c54010dcf0bef1809c84cd1f2033b371dcf34263e2a269c475c91be5df304b1cb5fa01242c914228b64f2e5a0ee8212d570f08a94dc7c382409c9224480df789f22935c22fa6806eb26744fee63a618264bee5311706875d0fc21aea3c4e319624d25394ea8d01f1731d992a1a951003830566846cc87368732958ac319175e69e44c4046616fb8d6380ea1fab4c0e85728c0368db4a5dd085968362075ad0dd4848c1fce73641f4d5da3d48eb3f7a78d434447e4c7b5d072f09c94bd96e0dca3f368fdf8be8029ed3fdd195730bed5e2c21d299e9c0a881db9b3ec0717d4e0d984040000")
+    check(gunzip(own, 10000) == Ok(copy(long)), "codes of its own")
+    // With everything a head can have, two files in a row, and zeros at the end.
+    let named = from("1f8b081e00000000000303006162636e616d650072656d61726b00d2c92bc94855282ccd4cce56482aca2fcf5348cbafd0512841134cc94f8708e624565582940000092f7d7336000000")
+    let two = "{named}{own}\0\0"
+    check(gunzip("{named}{own}\0\0\0", 10000) == Ok("{text}{long}"), "two in a row")
+    let bomb = from("1f8b08000000000002ffedc13101000000c2a0f54f6d0d0fa00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008057037d9511d4a0860100")
+    check(gunzip(bomb, 99999) is Err(_) && gunzip(bomb, 100000) == Ok(repeat("\0", 100000)), "limit")
+    // Damage must never give anything else, wherever it is, and wherever the data ends.
+    for whole in [named, own] {
+        for i in 0..len(whole) {
+            check(gunzip(copy(whole[..i]), 10000) is Err(_), "cut at {i}")
+            // The time, the system and a name are only checked if the head has a checksum.
+            if i >= 4 && i < 10 && whole[3] == 0 { continue }
+            var bad = copy(whole)
+            bad[i] ^= 1 << (i % 8) as u8
+            // Some bits mean nothing, and a match may be found in two places.
+            let back = gunzip(bad, 10000)
+            check(back is Err(_) || back == gunzip(whole, 10000), "damage at {i}")
+        }
+    }
+    check(gunzip("", 10) == Err("this is not gzip data"), "nothing")
+
+    // Byte by byte, with everything a head can have and a second file.
+    var u = new_unzipper(10000)
+    var back = ""
+    for i in 0..len(two) { push_str(mut back, unwrap(unzip_piece(mut u, copy(two[i..i + 1])))) }
+    check(back == "{text}{long}" && end_unzip(u) == Ok(true), "byte by byte")
+    for wrong in ["x", "\x1Fx", "\x1F\x8B\x07\0\0\0\0\0\0\0"] {
+        var u = new_unzipper(10)
+        check(unzip_piece(mut u, copy(wrong)) is Err(_), "seen at once")
+    }
+    in_pieces("", 1)
+    in_pieces(text, 1)
+    in_pieces(long, 50)
+    in_pieces(repeat("abcdefg", 100000), 60000)
+
+    there_and_back("", 23)
+    there_and_back("a", 24)
+    there_and_back(text, 65)
+    there_and_back(long, 540)
+    there_and_back(repeat("a", 1000000), 1100)
+    there_and_back(repeat("abcdefg", 50000), 560)
+    // What cannot get smaller grows by no more than 5 bytes in 65535, and 18 for the file.
+    var r = rng(7)
+    var noise = ""
+    for _ in 0..70000 { push_byte(mut noise, below(mut r, 256) as u8) }
+    there_and_back(noise, 70000 + 40)
+    // The farthest a match may be away, and one more.
+    for more in [0, 1] {
+        let far = copy(noise[..32768 + more])
+        there_and_back("{far}{copy(noise[..258])}", 32768 + 60 + more * 300)
+    }
+    var mixed = ""
+    for i in 0..40000 { push_str(mut mixed, if below(mut r, 3) == 0 { "row {i}: " } else { copy(noise[i..i + 3]) }) }
+    there_and_back(mixed, len(mixed))
+    print("ok")
+}

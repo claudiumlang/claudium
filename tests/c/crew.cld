@@ -1,0 +1,100 @@
+// Long lists of every kind, sorted by several threads if CLAUDIUM_CPU_SCORE says that
+// this computer is good at it, and by one if not. The result must be the same.
+import "std/thread"
+import "std/time"
+fn next(mut x: i64) -> i64 {
+    x ^= x << 13
+    x ^= (x as u64 >> 7) as i64
+    x ^= x << 17
+    x
+}
+fn make(kind: i64, n: i64) -> [i64] {
+    var x = 88172645463325252 + n
+    var out: [i64] = []
+    for i in 0..n {
+        let v = next(mut x)
+        push(mut out, match kind {
+            0 => v,
+            1 => v & 0xfffff,
+            2 => if i == n / 2 { -1 } else { i },
+            3 => v >> (next(mut x) as u64 % 64) as i64,
+            4 => v & 3,
+            5 => if v as u64 % 100 == 0 { v } else { i << 40 },
+            6 => if v & 7 == 0 { v } else { 5 },
+            7 => if v as u64 % 30 == 0 { v } else { i << 20 },
+            8 => 1000000 / (1 + (v as u64 % 1000000) as i64),
+            _ => if i % 2 == 0 { i } else { n - i },
+        })
+    }
+    out
+}
+fn mixed(v: i64) -> i64 { (v ^ v >> 29) * 0x1b873593cc9e2d51 }
+fn check<T: Ordered>(b: [i64], to: fn(i64) -> T, back: fn(T) -> i64) -> i64 {
+    var xs: [T] = []
+    var sum = 0
+    for v in b {
+        push(mut xs, to(v))
+        sum += mixed(back(to(v)))
+    }
+    sort(mut xs)
+    for i in 0..len(xs) {
+        if i > 0 && xs[i] < xs[i - 1] { return 1 }
+        sum -= mixed(back(xs[i]))
+    }
+    if sum == 0 { 0 } else { 1 }
+}
+struct Item { name: str, n: i64 }
+fn main() {
+    // What this computer is worth, for whoever reads it.
+    eprint("score {cpu_score()} with {cores()} cores")
+    for n in [100000, 1000000, 3000000] {
+        var xs = make(0, n)
+        let start = now()
+        sort(mut xs)
+        eprint("{n} numbers in {(now() - start) * 1000.0:.2} ms")
+    }
+    var wrong = 0
+    for n in [150001, 400000] {
+        for kind in 0..10 {
+            let b = make(kind, n)
+            wrong += check(b, fn(v) { v }, fn(v) { v })
+            wrong += check(b, fn(v) { v as u64 }, fn(v) { v as i64 })
+            wrong += check(b, fn(v) { v as i32 }, fn(v) { v as i64 })
+            wrong += check(b, fn(v) { v as f64 / 3.0 }, fn(v) { (v * 3.0) as i64 })
+            wrong += check(b, fn(v) { v as f32 }, fn(v) { v as i64 })
+        }
+    }
+    let b = make(0, 60000)
+    var words: [str] = []
+    var items: [Item] = []
+    for v in b {
+        push(mut words, "{v % 50000}")
+        push(mut items, Item { name: "{v % 1000}", n: v })
+    }
+    var again = copy(words)
+    sort(mut words)
+    sort_by(mut again, fn(p, q) { p < q })
+    if words != again { wrong += 1 }
+    // What compares may make values of its own, on every thread.
+    par_sort_by(mut items, fn(p, q) { "{p.name}-" < "{q.name}-" || p.name == q.name && p.n < q.n })
+    for i in 1..len(items) {
+        let before = "{items[i - 1].name}-"
+        let this = "{items[i].name}-"
+        if this < before || this == before && items[i].n < items[i - 1].n { wrong += 1 }
+    }
+    // An order of its own for numbers and text, not the usual one.
+    var numbers = make(0, 400000)
+    par_sort_by(mut numbers, fn(p, q) { p % 1000 < q % 1000 })
+    for i in 1..len(numbers) { if numbers[i] % 1000 < numbers[i - 1] % 1000 { wrong += 1 } }
+    par_sort_by(mut words, fn(p, q) { len(p) > len(q) || len(p) == len(q) && p > q })
+    for i in 1..len(words) {
+        let more = len(words[i]) - len(words[i - 1])
+        if more > 0 || more == 0 && words[i - 1] < words[i] { wrong += 1 }
+    }
+    // Several at once: only one of them gets a crew.
+    var many = [make(0, 150000), make(1, 150000), make(3, 150000)]
+    par_each(mut many, fn(mut xs) { sort(mut xs) })
+    for xs in many { for i in 1..len(xs) { if xs[i] < xs[i - 1] { wrong += 1 } } }
+    print(wrong)
+//> 0
+}

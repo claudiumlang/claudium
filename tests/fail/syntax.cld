@@ -1,0 +1,51 @@
+//error 1:11 block is missing its closing `}`
+fn main() {
+//error 1:19 string is missing its closing "
+fn main() { print("abc
+//error 1:21 has no matching `}`
+fn main() { print("a{1
+//error 1:20 empty `{}` in a string
+fn main() { print("{}") }
+//error 2:1 expected an expression, found
+fn main() { let x = 
+//error 1:13 unexpected character
+fn main() { # }
+//error 1:1 must be inside a function
+print(1)
+//error 1:19 letters directly after a number
+fn main() { print(5kg) }
+//error 1:23 on its own line
+fn main() { let a = 1 let b = 2 }
+//error 2:1 expected
+fn main(
+//error 2:1 expected
+fn
+//error 2:1 expected
+struct S {
+//error 2:1 expected
+enum
+//error 1:1 expected
+match
+//error 1:9 expected a type, found
+fn f(x: ) {}
+//error 1:20 unknown escape
+fn main() { print("\q") }
+//error 1:1 expected fn, struct, union, enum
+/* never closed
+//error 3:11 expected a condition, found `let`
+fn main() {
+    var xs = [1]
+    while let Some(x) = pop(mut xs) { print("{x}") }
+}
+//error 2:8 expected a condition, found `let`
+fn main() {
+    if let Some(x) = Some(1) { print("{x}") }
+}
+//error 2:13 a type with `<...>` is no value
+fn main() {
+    let m = Map<i64, str> { }
+}
+//error 2:13 a type with `<...>` is no value
+fn main() {
+    let m = Map<str, [Set<i64>]>()
+}

@@ -1,0 +1,268 @@
+// ---- WebAssembly with WASI ----
+// Added to the prelude when building for it. Answers what the library asks of
+// Linux with the functions of WASI preview 1. Addresses have 32 bits there.
+
+extern "wasi_snapshot_preview1" {
+    fn args_sizes_get(count: i32, size: i32) -> i32
+    fn args_get(list: i32, text: i32) -> i32
+    fn environ_sizes_get(count: i32, size: i32) -> i32
+    fn environ_get(list: i32, text: i32) -> i32
+    fn fd_write(fd: i32, parts: i32, count: i32, done: i32) -> i32
+    fn fd_read(fd: i32, parts: i32, count: i32, done: i32) -> i32
+    fn fd_close(fd: i32) -> i32
+    fn fd_seek(fd: i32, by: i64, from: i32, at: i32) -> i32
+    fn fd_readdir(fd: i32, to: i32, size: i32, after: i64, used: i32) -> i32
+    fn fd_fdstat_get(fd: i32, to: i32) -> i32
+    fn fd_prestat_get(fd: i32, to: i32) -> i32
+    fn fd_prestat_dir_name(fd: i32, to: i32, size: i32) -> i32
+    fn path_open(dir: i32, follow: i32, path: i32, size: i32, how: i32, rights: i64, passed_on: i64, flags: i32, fd: i32) -> i32
+    fn path_filestat_get(dir: i32, follow: i32, path: i32, size: i32, to: i32) -> i32
+    fn path_create_directory(dir: i32, path: i32, size: i32) -> i32
+    fn path_remove_directory(dir: i32, path: i32, size: i32) -> i32
+    fn path_unlink_file(dir: i32, path: i32, size: i32) -> i32
+    fn path_rename(dir: i32, path: i32, size: i32, to_dir: i32, to: i32, to_size: i32) -> i32
+    fn clock_time_get(which: i32, precision: i64, to: i32) -> i32
+    fn random_get(to: i32, size: i32) -> i32
+    fn poll_oneoff(asked: i32, happened: i32, count: i32, done: i32) -> i32
+    fn proc_exit(code: i32) -> never
+}
+
+/// WASI has numbers of its own for what went wrong.
+fn __trouble(e: i32) -> i64 {
+    match e as i64 {
+        0 => 0
+        2 => -13
+        6 => -11
+        20 => -17
+        27 => -4
+        28 => -22
+        31 => -21
+        44 => -2
+        51 => -28
+        54 => -20
+        55 => -39
+        64 => -32
+        // Outside of the folders this program may use.
+        63 | 76 => -1
+        _ => -5
+    }
+}
+fn __c_len(p: i64) -> i64 {
+    var n = 0
+    while __load::<u8>(p + n) != 0 { n += 1 }
+    n
+}
+/// The folder that was opened for us and holds a path, the rest of the path,
+/// and its length. -1 if there is none.
+fn __inside(p: i64) -> (i32, i64, i64) {
+    let n = __c_len(p)
+    var best: (i32, i64, i64) = (-1, 0, 0)
+    var most = -1
+    for fd in 3..64 {
+        let info: [i32; 2] = [0; 2]
+        if fd_prestat_get(fd as i32, __addr(info) as i32) != 0 { break }
+        var size = info[1] as i64
+        let name: [u8; 1024] = [0; 1024]
+        if size > 1024 || fd_prestat_dir_name(fd as i32, __addr(name) as i32, size as i32) != 0 { continue }
+        while size > 0 && (name[size - 1] == 0 || name[size - 1] == '/') { size -= 1 }
+        // "." is where paths without a / at the front begin.
+        if size == 1 && name[0] == '.' { size = 0 }
+        var same = size <= n && (size > 0 || info[1] == 0 || (name[0] == '/') == (n > 0 && __load::<u8>(p) == '/'))
+        for i in 0..size { if same && __load::<u8>(p + i) != name[i] { same = false } }
+        if same && size > 0 && size < n && __load::<u8>(p + size) != '/' { same = false }
+        if same && size > most {
+            most = size
+            var from = size
+            while from < n && __load::<u8>(p + from) == '/' { from += 1 }
+            best = (fd as i32, p + from, n - from)
+        }
+    }
+    // An empty path stands for the folder itself.
+    if best.2 == 0 { best = (best.0, __ptr("."), 1) }
+    best
+}
+/// Memory only ever grows, so blocks given back wait in a list, from the state at
+/// 1168 on: 0 the next one, 8 its size.
+fn __more_memory(n: i64) -> i64 {
+    var link = __rt() + 1168
+    while __load::<i64>(link) != 0 {
+        let p = __load::<i64>(link)
+        let size = __load::<i64>(p + 8)
+        if size >= n {
+            if size > n {
+                __store(p + n, __load::<i64>(p))
+                __store(p + n + 8, size - n)
+                __store(link, p + n)
+            } else {
+                __store(link, __load::<i64>(p))
+            }
+            __memset(p, 0, n)
+            return p
+        }
+        link = p
+    }
+    let old = __svc(0, (n + 65535) / 65536)
+    if old < 0 { return -12 }
+    // Pages of 64 KB; what is left over is of use later.
+    let left = (n + 65535) / 65536 * 65536 - n
+    if left > 0 { __give_back(old * 65536 + n, left) }
+    old * 65536
+}
+/// Joins it with free memory before and after, so that growing lists can use the
+/// room they left behind.
+fn __give_back(p: i64, n: i64) {
+    var (p, n) = (p, n)
+    var link = __rt() + 1168
+    while __load::<i64>(link) != 0 {
+        let q = __load::<i64>(link)
+        let size = __load::<i64>(q + 8)
+        if q == p + n || q + size == p {
+            __store(link, __load::<i64>(q))
+            p = min(p, q)
+            n += size
+        } else {
+            link = q
+        }
+    }
+    __store(p, __load::<i64>(__rt() + 1168))
+    __store(p + 8, n)
+    __store(__rt() + 1168, p)
+}
+fn __system(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    let done: [i64; 1] = [0]
+    let out = __addr(done) as i32
+    if n == 0 || n == 1 {
+        let part: [i32; 2] = [b as i32, c as i32]
+        let r = if n == 1 { fd_write(a as i32, __addr(part) as i32, 1, out) } else { fd_read(a as i32, __addr(part) as i32, 1, out) }
+        return if r == 0 { done[0] & 0xFFFFFFFF } else { __trouble(r) }
+    }
+    if n == 9 { return __more_memory(b) }
+    if n == 11 {
+        __give_back(a, b)
+        return 0
+    }
+    if n == 231 { proc_exit(a as i32) }
+    if n == 228 {
+        let r = clock_time_get(if a == 0 { 0 } else { 1 }, 1, out)
+        __store(b, done[0] / 1000000000)
+        __store(b + 8, done[0] % 1000000000)
+        return __trouble(r)
+    }
+    if n == 318 { return if random_get(a as i32, b as i32) == 0 { b } else { -5 } }
+    if n == 1000 {
+        // The arguments and the environment, laid out as Linux does.
+        let count: [i64; 1] = [0]
+        let size: [i64; 1] = [0]
+        let vars: [i64; 1] = [0]
+        let room: [i64; 1] = [0]
+        _ = args_sizes_get(__addr(count) as i32, __addr(size) as i32)
+        _ = environ_sizes_get(__addr(vars) as i32, __addr(room) as i32)
+        let (k, v) = (count[0], vars[0])
+        let list = __alloc((k + v + 3) * 8)
+        let short = __alloc((k + v + 1) * 4)
+        _ = args_get(short as i32, __alloc(size[0] + 1) as i32)
+        _ = environ_get((short + k * 4) as i32, __alloc(room[0] + 1) as i32)
+        __store(list, k)
+        for i in 0..k { __store(list + 8 + i * 8, __load::<u32>(short + i * 4) as i64) }
+        __store(list + 8 + k * 8, 0)
+        for i in 0..v { __store(list + 16 + (k + i) * 8, __load::<u32>(short + (k + i) * 4) as i64) }
+        __store(list + 16 + (k + v) * 8, 0)
+        return list
+    }
+    if n == 16 {
+        // A terminal is a device with characters, kind 2, that cannot seek.
+        let info: [u8; 24] = [0; 24]
+        if fd_fdstat_get(a as i32, __addr(info) as i32) != 0 { return -9 }
+        return if info[0] == 2 { 0 } else { -25 }
+    }
+    if n == 3 { return __trouble(fd_close(a as i32)) }
+    if n == 8 {
+        let r = fd_seek(a as i32, b, c as i32, out)
+        return if r == 0 { done[0] } else { __trouble(r) }
+    }
+    if n == 35 {
+        // One thing to wait for: the clock, kind 0.
+        let ask: [i64; 6] = [0, 0, 1, __load::<i64>(a) * 1000000000 + __load::<i64>(a + 8), 0, 0]
+        let answer: [i64; 4] = [0; 4]
+        return __trouble(poll_oneoff(__addr(ask) as i32, __addr(answer) as i32, 1, out))
+    }
+    if n == 14 { return 0 }
+    if n == 128 { return -11 }
+    if n == 79 {
+        __store(a, '/')
+        __store(a + 1, 0 as u8)
+        return 2
+    }
+    if n == 217 {
+        // Where to go on is kept in the first bytes of the stream's room.
+        return __folder(a, b, c)
+    }
+    if n == 2 || n == 262 || n == 83 || n == 84 || n == 87 || n == 82 || n == 21 {
+        let (dir, path, size) = __inside(if n == 262 { b } else { a })
+        if dir < 0 { return -1 }
+        if n == 83 { return __trouble(path_create_directory(dir, path as i32, size as i32)) }
+        if n == 84 { return __trouble(path_remove_directory(dir, path as i32, size as i32)) }
+        if n == 87 { return __trouble(path_unlink_file(dir, path as i32, size as i32)) }
+        if n == 82 {
+            let (to, q, m) = __inside(b)
+            if to < 0 { return -1 }
+            return __trouble(path_rename(dir, path as i32, size as i32, to, q as i32, m as i32))
+        }
+        if n == 262 || n == 21 {
+            let raw: [i64; 8] = [0; 8]
+            let r = path_filestat_get(dir, if n == 262 && d == 256 { 0 } else { 1 }, path as i32, size as i32, __addr(raw) as i32)
+            if r != 0 || n == 21 { return __trouble(r) }
+            let kind = raw[2] & 255
+            __store(c + 24, if kind == 3 { 0x41FF } else if kind == 7 { 0xA1FF } else { 0x81B4 })
+            __store(c + 48, raw[4])
+            __store(c + 88, raw[6] / 1000000000)
+            __store(c + 96, raw[6] % 1000000000)
+            return 0
+        }
+        // Reading 2, writing 64, and what goes with files and folders.
+        let writing = b & 3
+        let folder = b & 0x10000 != 0
+        let how = (if b & 64 != 0 { 1 } else { 0 }) | (if folder { 2 } else { 0 }) | (if b & 128 != 0 { 4 } else { 0 }) | (if b & 512 != 0 { 8 } else { 0 })
+        var rights = 0x200000 | 4 | 32
+        if writing != 1 { rights |= 2 | 0x4000 }
+        if writing != 0 { rights |= 64 | 256 | 0x400000 }
+        if folder { rights = 0x4000 | 0x40000 | 0x2000 | 0x200000 }
+        let r = path_open(dir, 1, path as i32, size as i32, how as i32, rights, 0, if b & 1024 != 0 { 1 } else { 0 }, out)
+        return if r == 0 { done[0] & 0xFFFFFFFF } else { __trouble(r) }
+    }
+    // There are no permissions to set.
+    if n == 91 { return 0 }
+    -38
+}
+/// Entries of a folder, rewritten the way Linux gives them. The state at 1176 is
+/// the folder being read and 1184 how far it got.
+fn __folder(fd: i64, to: i64, room: i64) -> i64 {
+    let rt = __rt()
+    if __load::<i64>(rt + 1176) != fd {
+        __store(rt + 1176, fd)
+        __store(rt + 1184, 0)
+    }
+    let used: [i64; 1] = [0]
+    let from = __alloc(room / 2)
+    let r = fd_readdir(fd as i32, from as i32, (room / 2) as i32, __load::<i64>(rt + 1184), __addr(used) as i32)
+    let end = used[0] & 0xFFFFFFFF
+    var (at, out) = (0, 0)
+    // The last entry may be cut off; it comes again next time.
+    while r == 0 && at + 24 <= end {
+        let size = __load::<u32>(from + at + 16) as i64
+        if at + 24 + size > end { break }
+        let whole = (19 + size + 1 + 7) & -8
+        if out + whole > room { break }
+        let kind = __load::<u8>(from + at + 20)
+        __store(to + out + 16, whole as u16)
+        __store(to + out + 18, if kind == 3 { 4 as u8 } else if kind == 7 { 10 } else { 8 })
+        __memcpy(to + out + 19, from + at + 24, size)
+        __store(to + out + 19 + size, 0 as u8)
+        __store(rt + 1184, __load::<i64>(from + at))
+        out += whole
+        at += 24 + size
+    }
+    __free(from, room / 2)
+    if out == 0 { __store(rt + 1176, 0) }
+    if r != 0 { __trouble(r) } else { out }
+}
